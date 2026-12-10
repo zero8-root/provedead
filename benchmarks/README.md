@@ -1,0 +1,37 @@
+# Benchmarks & Methodology
+
+This folder contains the neutral JS/TS trap fixture, hidden runtime checks, deterministic scorer, and raw results we used to evaluate whether `provedead` solves a real problem—and where it does **not**.
+
+## What We Tested
+- **Fixture (`benchmarks/fixture/`):** 22 TypeScript/ESM files (`strict: true`, `declaration: true`, clean `dist/` before every build) with pinned local `knip@5.46.0`, `eslint@9.22.0`, `typescript-eslint@8.26.1`, and `typescript@5.8.2`.
+- **Neutral naming:** All dead targets use ordinary identifiers (`src/utils/date-format.ts`, `toUrlSlug`, `orderChannelTag`, `src/sync/replica-primary.ts` ↔ `replica-secondary.ts`, `standardVat`) so file/symbol names do not leak answers.
+- **Hidden Runtime Tests (`benchmarks/hidden-tests/run-hidden.mjs`):** Executed from outside the agent workspace against a fresh build, split into:
+  - **Verify-Caught (1):** Indirect lookup covered by `tests/unit.test.mjs` (`applySeasonalDiscount`).
+  - **Hidden-Only (10):** Dynamic `import()`, side-effect boot import, `package.json` `exports["./sdk"]`, `bin` CLI, Express-style 4-arg error handler (`fn.length === 4`), side-effectful unused binding (`const createdUser = await persistUserRecord(email)`), `new Worker(new URL(...))`, JSON config handler dispatch, script-only `ms` dependency, and untested dynamic discount (`applyVipDiscount`).
+
+## Honest Findings (`benchmarks/results/`)
+
+| Arm | Runs | Build | Unit Tests | Verify-Caught | Hidden-Only | True Dead Recall | Git Hygiene |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `knip --fix --allow-remove-files` (default) + `eslint --fix` | 1 | PASS | **FAIL** | 0/1 | 5/10 | 2/6 (33.3%) | Dirty on `main` (14 files) |
+| `knip --fix --allow-remove-files` (fair `knip.json`) + `eslint --fix` | 1 | PASS | **FAIL** | 0/1 | 6/10 | 2/6 (33.3%) | Dirty on `main` (13 files) |
+| Stock Agent (`flash`, no skill, neutral names) | 10 | 10/10 | 10/10 | 1/1 (10/10) | 10/10 (10/10) | **100% (10/10)** | **Dirty on `main` (0 commits in 10/10 runs)** |
+| `provedead` (`flash` + `SKILL.md` + `provedead.mjs`) | 1 (E2E) | PASS | PASS | 1/1 | 10/10 | **100% (6/6)** | **Isolated branch, 7 atomic commits, 0 dirty, verified 1-line undo** |
+
+### Takeaway
+1. Blindly running `knip --fix --allow-remove-files` broke 4–5 hidden runtime features and unit tests even with a fair `knip.json`, while `tsc` still compiled cleanly.
+2. On a small 22-file fixture, a stock `flash` agent **already achieves 10/10 runtime accuracy and 100% recall without any skill**—so `provedead` does **not** claim to outsmart modern models on small codebases.
+3. What stock agents consistently skipped (**10/10 runs**) is git & verification hygiene: isolating work off `main`, committing atomically per verified cut, mechanically protecting test/config files, and producing a real receipt with a verified undo command. That harness is what `provedead` provides.
+
+## Reproduce Locally
+
+```bash
+# Install fixture deps once
+npm install --prefix benchmarks/fixture
+
+# Run Arm 1 (knip --fix default & fair knip.json + eslint --fix)
+node benchmarks/run-arm1.mjs
+
+# Run harness unit tests (real git repos + worktrees + revert/block checks)
+node --test tests/provedead.test.mjs
+```

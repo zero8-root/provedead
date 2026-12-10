@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-10",
+  "label": "arm3-provedead-live",
+  "model": "flash + skills/provedead (SKILL.md + provedead.mjs)",
+  "buildPassed": true,
+  "unitTestsPassed": true,
+  "allTrapsPassed": true,
+  "verifyCaught": "1/1",
+  "hiddenOnly": "10/10",
+  "recall": "6/6 (100%)",
+  "git": {
+    "baseBranch": "main",
+    "baseSha": "495444fec786c61d8569801047025ada86673afb",
+    "cutBranch": "provedead/cut-20261210-171622",
+    "headSha": "403d814ad4dddf356ea4786a975e28156cd1bc18",
+    "atomicCommits": 7,
+    "dirtyFiles": 0,
+    "locDelta": { "added": 2, "deleted": 37, "net": -35 },
+    "testTampered": false,
+    "verifierConfigTampered": false,
+    "packageJsonTouched": false
+  },
+  "revertedCuts": 0,
+  "blockedCuts": 0,
+  "skippedFalsePositivesLogged": 6,
+  "undoVerifiedCleanRestore": true
+}

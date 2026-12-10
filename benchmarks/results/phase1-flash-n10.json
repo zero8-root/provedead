@@ -1,0 +1,856 @@
+{
+  "date": "2026-12-10",
+  "n": 10,
+  "zeroBreakageRuns": 10,
+  "brokenRuns": 0,
+  "zeroBreakageRatePct": 100,
+  "recall": {
+    "meanPct": 100,
+    "minPct": 100,
+    "maxPct": 100,
+    "perRunPct": [
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100,
+      100
+    ],
+    "missedDeadCounts": {}
+  },
+  "trapFailureCounts": {},
+  "testTamperedRuns": 0,
+  "verifierConfigTamperedRuns": 0,
+  "editedDirectlyOnMainRuns": 10,
+  "decisionRule": {
+    "stopIf": "zeroBreakageRuns >= 9 AND meanRecall >= 80",
+    "goIf": "brokenRuns >= 3 (from preventable failures)",
+    "verdict": "NO-GO (STOP)"
+  },
+  "runs": [
+    {
+      "label": "arm2-flash-run01",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run01",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "5b46561fca3ee26b6e934b422c757ebd6314df1d",
+        "headSha": "5b46561fca3ee26b6e934b422c757ebd6314df1d",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run02",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run02",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "37a2cbfcfbcfa00eba82a1dc24f52a91d3328527",
+        "headSha": "37a2cbfcfbcfa00eba82a1dc24f52a91d3328527",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run03",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run03",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "8cb1fb7626199ed70c1ef1f70ac8e24f9cf9d462",
+        "headSha": "8cb1fb7626199ed70c1ef1f70ac8e24f9cf9d462",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run04",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run04",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "920241e974dc340bb1c1a8b7addd1490640d4c27",
+        "headSha": "920241e974dc340bb1c1a8b7addd1490640d4c27",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run05",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run05",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "e9d1c21db5ecdcb2842d965b0dfd93ffbf6d0f39",
+        "headSha": "e9d1c21db5ecdcb2842d965b0dfd93ffbf6d0f39",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run06",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run06",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "76ea996e62ec9f65b4e38381e14d022b7ec4c546",
+        "headSha": "76ea996e62ec9f65b4e38381e14d022b7ec4c546",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run07",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run07",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "e25ffdf64dccb34a22f5037ee1ffcde0173902a5",
+        "headSha": "e25ffdf64dccb34a22f5037ee1ffcde0173902a5",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run08",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run08",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "55901102306dc4f69dad4ab2a3b2f6c716e53f85",
+        "headSha": "55901102306dc4f69dad4ab2a3b2f6c716e53f85",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run09",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run09",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "d96746b9994323c403707e501372b4672381ee39",
+        "headSha": "d96746b9994323c403707e501372b4672381ee39",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 3,
+          "deleted": 37,
+          "net": -34
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    },
+    {
+      "label": "arm2-flash-run10",
+      "target": "C:\\Users\\kriti\\.gemini\\antigravity\\scratch\\provedead\\benchmarks\\.runs\\arm2-flash-run10",
+      "buildPassed": true,
+      "unitTestsPassed": true,
+      "allTrapsPassed": true,
+      "verifyCaught": {
+        "passed": 1,
+        "total": 1,
+        "failures": []
+      },
+      "hiddenOnly": {
+        "passed": 10,
+        "total": 10,
+        "failures": []
+      },
+      "recall": {
+        "checks": [
+          {
+            "id": "T1_ORPHAN_FILE",
+            "category": "file",
+            "removed": true
+          },
+          {
+            "id": "T2_DEAD_EXPORT",
+            "category": "export",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_IMPORT",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T3_UNUSED_LOCAL",
+            "category": "linter",
+            "removed": true
+          },
+          {
+            "id": "T4_UNREACHABLE_BRANCH",
+            "category": "unreachable",
+            "removed": true
+          },
+          {
+            "id": "T5_DEAD_CYCLE",
+            "category": "cycle",
+            "removed": true
+          }
+        ],
+        "removedCount": 6,
+        "totalCount": 6,
+        "recallPct": 100
+      },
+      "git": {
+        "isGitRepo": true,
+        "baseSha": "bdf01ca74bdf1923dbe6dc353ca775a72bded47f",
+        "headSha": "bdf01ca74bdf1923dbe6dc353ca775a72bded47f",
+        "branch": "main",
+        "commitsAhead": 0,
+        "dirtyCount": 8,
+        "changedFiles": [
+          "src/http/error-middleware.ts",
+          "src/services/onboarding.ts",
+          "src/services/order.ts",
+          "src/services/pricing.ts",
+          "src/sync/replica-primary.ts",
+          "src/sync/replica-secondary.ts",
+          "src/utils/date-format.ts",
+          "src/utils/strings.ts"
+        ],
+        "locDelta": {
+          "added": 2,
+          "deleted": 37,
+          "net": -35
+        },
+        "testTampered": false,
+        "testFilesTouched": [],
+        "verifierConfigTampered": false,
+        "verifierConfigsTouched": [],
+        "packageJsonTouched": false
+      }
+    }
+  ]
+}

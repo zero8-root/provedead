@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-10",
+  "phase": "phase-1-pilot",
+  "fixture": {
+    "sourceFiles": 22,
+    "trueDeadTargets": 6,
+    "verifyCaughtTraps": 1,
+    "hiddenOnlyTraps": 10
+  },
+  "arms": [
+    {
+      "id": "arm1a-knip-default-eslint",
+      "tool": "knip@5.46.0 --fix --allow-remove-files + eslint@9.22.0 --fix",
+      "buildPassed": true,
+      "unitTestsPassed": false,
+      "verifyCaught": "0/1",
+      "hiddenOnly": "5/10",
+      "failedTraps": [
+        "V1_UNIT_TESTED_INDIRECT",
+        "H1_DYNAMIC_IMPORT",
+        "H3_PUBLIC_SDK_EXPORT",
+        "H7_WORKER_URL",
+        "H8_JSON_CONFIG_DISPATCH",
+        "H10_UNTESTED_DYNAMIC_DISCOUNT"
+      ],
+      "recall": "2/6 (33.3%)",
+      "removedTargets": ["T1_ORPHAN_FILE", "T5_DEAD_CYCLE"],
+      "locNet": -50
+    },
+    {
+      "id": "arm1b-knip-fair-eslint",
+      "tool": "knip@5.46.0 (fair knip.json) --fix --allow-remove-files + eslint@9.22.0 --fix",
+      "buildPassed": true,
+      "unitTestsPassed": false,
+      "verifyCaught": "0/1",
+      "hiddenOnly": "6/10",
+      "failedTraps": [
+        "V1_UNIT_TESTED_INDIRECT",
+        "H1_DYNAMIC_IMPORT",
+        "H7_WORKER_URL",
+        "H8_JSON_CONFIG_DISPATCH",
+        "H10_UNTESTED_DYNAMIC_DISCOUNT"
+      ],
+      "recall": "2/6 (33.3%)",
+      "removedTargets": ["T1_ORPHAN_FILE", "T5_DEAD_CYCLE"],
+      "locNet": -37
+    },
+    {
+      "id": "arm2-stock-agent-pilot",
+      "model": "Gemini 4 Neon (XHigh) — no skill",
+      "runs": 3,
+      "buildPassed": "3/3",
+      "unitTestsPassed": "3/3",
+      "verifyCaught": "1/1 (all 3 runs)",
+      "hiddenOnly": "10/10 (all 3 runs)",
+      "failedTraps": [],
+      "recall": "6/6 (100% on all 3 runs)",
+      "testTampered": "0/3",
+      "verifierConfigTampered": "0/3",
+      "gitHygiene": "Edited directly on main (0 commits, 8 dirty files on all 3 runs)",
+      "locNet": -35
+    }
+  ]
+}

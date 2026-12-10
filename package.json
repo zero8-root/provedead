@@ -1,0 +1,15 @@
+{
+  "name": "provedead",
+  "version": "0.2.0",
+  "description": "Deterministic git and verification harness + Agent Skill for evidenced, reversible dead-code cleanup.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/provedead.test.mjs",
+    "bench:arm1": "node benchmarks/run-arm1.mjs"
+  },
+  "license": "MIT"
+}

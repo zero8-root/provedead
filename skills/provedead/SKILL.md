@@ -1,0 +1,90 @@
+---
+name: provedead
+description: >-
+  Evidence-first dead-code cleanup backed by a deterministic git and
+  verification harness (scripts/provedead.mjs). Use when asked to remove
+  unused files, dead exports, unused imports/variables, or unreachable code
+  so every cut is evidenced, verified, atomically committed on an isolated
+  branch, and cleanly reversible.
+---
+
+# provedead
+
+> *"I've seen 'unused' code take down prod at 3 AM. Prove it's dead, cut one target at a time, and let the harness hold `git reset`."*
+
+`provedead` pairs your static analysis triage with a zero-dependency runner script ([scripts/provedead.mjs](./scripts/provedead.mjs)) that enforces branch isolation, baseline verification, protected-path guards, atomic per-cut commits, automatic rollback on failure, and a receipt built directly from real git diffs.
+
+**Honest scope:** Passing local tests does not prove zero production impact (external webhooks, CMS/DB string dispatch, or reflection can still live outside the repo). Every cut must be **evidenced, verified, and reversible**—not guessed.
+
+---
+
+## Hard Rules
+
+1. **Scan first, cut second.** On a default `provedead` request, inspect and present a table of candidates before editing any file. Confirm the `--verify` command with the user before running tests (never blindly execute unknown test scripts that might touch live databases or external APIs).
+2. **Never bypass the harness.** Do not edit on the user's base branch, do not run `git commit` directly during a session, and never pass trivial verify commands (`true`, `echo`).
+3. **Never run unpinned package downloads.** Only invoke locally installed tools (`./node_modules/.bin/knip`, `npm run lint`, `npm run typecheck`). Do not run unpinned `npx <tool>`.
+4. **Never auto-delete comments or dependencies.** Comments can carry compiler/bundler/legal meaning (`@ts-expect-error`, `eslint-disable`, `webpackChunkName`, JSDoc types, license headers). Unused dependencies change lockfiles and require reinstalls on revert—report them as advisory only.
+5. **Never touch protected paths.** Tests, snapshots, manifests/lockfiles, build/lint/framework configs, CI workflows, Dockerfiles, `.env*`, and `migrations/` are locked by `provedead.mjs` (plus any custom `--protect` paths). Never weaken a test or config to make a deletion pass.
+6. **Clean build artifacts before verifying.** Pass `--clean dist` (or your repo's untracked build dir such as `build`, `.next`, `out`) to `init` whenever the project builds to an output folder so stale compiled artifacts cannot mask deleted sources. (`provedead.mjs` refuses to clean any directory containing git-tracked files.)
+
+---
+
+## Workflow
+
+### Step 1 — Read-Only Scan & Triage
+
+1. Check project scripts/manifests and run locally installed static analyzers (`knip`, `eslint`, `tsc` for JS/TS; `ruff`/`vulture` for Python; `go vet`/`deadcode` for Go; `cargo check`/`clippy` for Rust).
+2. Before marking any analyzer finding as **Safe to Cut**, verify all four checks (load [references/never-touch.md](./references/never-touch.md), [references/lang-js-ts.md](./references/lang-js-ts.md), or [references/lang-python-go-rust.md](./references/lang-python-go-rust.md) as needed):
+   - **Reachability:** Unreachable from every entrypoint (`main`, `exports`, `bin`, framework conventions, scripts). Isolated mutual cycles (`A <-> B`) with no live entry are dead.
+   - **Dynamic & indirect references:** Not loaded via template `import(\`...\`)`, `new Worker(new URL(...))`, `import.meta.glob`, `require.context`, JSON/YAML config strings, or bracket property lookup (`registry[key]`).
+   - **Runtime contracts & side effects:** Not imported solely for module side effects (`import './boot.js'`), not a signature whose parameter count matters at runtime (e.g., 4-arg error middleware `fn.length === 4`), and not a side-effectful call assigned to an unused variable (`const x = await save()` → drop `const x =`, keep `await save()`).
+   - **Public API & declaration types:** Not part of package `exports` or referenced in emitted `.d.ts` signatures (`declaration: true`).
+3. Present a concise triage table (`Cut` vs `Keep — False Positive` vs `Advisory Only`) plus the proposed `--verify` command, and ask:
+   `Run provedead on a new branch with --verify "<cmd>"? [y/n]`
+   *(Skip the confirmation pause only if the user explicitly asked to execute cuts and specified or approved the verify command.)*
+
+### Step 2 — Initialize Harness
+
+Run from anywhere inside the repository:
+
+```bash
+node <path-to-this-skill>/scripts/provedead.mjs init \
+  --verify "<verify-cmd>" \
+  [--clean "<untracked-build-dir>"] \
+  [--protect "<extra-protected-path>"]
+```
+
+- Refuses dirty working trees and failing baselines automatically.
+- Records exact `BASE_BRANCH` / `BASE_SHA` and checks out `provedead/cut-<timestamp>`.
+
+### Step 3 — Atomic Cut Loop
+
+For **each** single logical target (one dead file, one dead cycle pair, or one file's dead exports/locals/unreachable lines):
+
+1. Make the minimal edit or file deletion.
+2. Submit the cut to the harness with concrete evidence:
+   ```bash
+   node <path-to-this-skill>/scripts/provedead.mjs commit-cut \
+     --target "<file-or-symbol>" \
+     --reason "<concrete reachability/reference evidence>"
+   ```
+3. Handle the exit code strictly:
+   - **`0` (committed):** Cut passed verification and was committed atomically. Move to the next target.
+   - **`2` (blocked):** A protected path was touched and reverted. Do not retry by altering tests/configs; move on.
+   - **`3` (reverted):** Verification failed and the harness reverted all changes (`git reset --hard && git clean -fd`). Do not hack unrelated code to force a deletion; move on.
+4. For analyzer false positives you intentionally preserved, log them for the receipt:
+   ```bash
+   node <path-to-this-skill>/scripts/provedead.mjs skip \
+     --target "<file-or-symbol>" \
+     --reason "<why it is live>"
+   ```
+
+### Step 4 — Print Deterministic Receipt
+
+When finished, run:
+
+```bash
+node <path-to-this-skill>/scripts/provedead.mjs receipt --close
+```
+
+Output the receipt verbatim. Never invent line counts, verification statuses, or undo commands—the script computes them directly from git. If the user wants to discard everything, run `abort` (while open) or the exact `Undo all:` command printed by the receipt.
