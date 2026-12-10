@@ -1,25 +1,33 @@
 #!/usr/bin/env node
 /**
- * provedead v0.2.0 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.3.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
+  closeSync,
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
+const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const PROTECTED_PATTERNS = [
@@ -68,18 +76,20 @@ Usage:
 
 Commands (no flags required when auto-detectable or configured via .provedead.json):
   scan        [--json]
-              Read-only scan using locally installed analyzers (knip/eslint) + trap pre-screen,
-              plus auto-detected verify & clean settings. Modifies zero files.
+              Read-only scan using locally installed analyzers (JS/TS: knip/eslint,
+              Python: ruff/vulture, Go: go vet/deadcode, Rust: cargo check) + trap pre-screen,
+              plus auto-detected package manager, verify & clean settings. Modifies zero files.
 
-  init        [--verify "<cmd>"] [--clean "<dir>"] [--protect "<path>"] [--allow-detached]
+  init        [--verify "<cmd>"] [--clean "<dir>"] [--protect "<path>"] [--timeout <sec>] [--allow-detached]
               Verify clean tree & passing baseline, then create isolated provedead/cut-* branch.
-              Reads .provedead.json or auto-detects verify/clean if flags are omitted.
+              Reads .provedead.json or auto-detects verify/clean (npm/pnpm/yarn/bun/pytest/go/cargo).
 
   commit-cut  --reason "<evidence>" [--target "<label>"]
-              Check HEAD integrity & protected paths, clean build dirs, run verify:
+              Check HEAD integrity & protected paths, safely clean build dirs (symlink-protected),
+              run verify with timeout:
               - PASS (exit 0): commit atomically with evidence trailers.
-              - Protected path touched (exit 2): hard-revert at repo root & record blocked.
-              - Verify failed (exit 3): hard-revert at repo root & record reverted.
+              - Protected path touched (exit 2): revert tracked files + back up untracked files.
+              - Verify failed / timed out (exit 3): revert tracked files + back up untracked files.
 
   skip        --target "<label>" --reason "<why live>"
               Record an analyzer false positive that was intentionally kept.
@@ -93,11 +103,15 @@ Commands (no flags required when auto-detectable or configured via .provedead.js
   board       [--input "<file.jsonl>"] [--out "<file.html>"] [--no-open]
               Generate the local 0V Audit Bench UI (with PNG Export Card) from real history logs.
 
-  abort       Revert uncommitted changes, return to base branch, delete cut branch, clear session.
+  abort       Revert uncommitted changes (backing up untracked files), return to base branch,
+              delete cut branch, and clear session.
 
 Flags:
   -h, --help     Show this help message
-  -v, --version  Show version`;
+  -v, --version  Show version
+
+Security note: verify commands execute project scripts in a shell. Never run provedead on
+untrusted repositories; inspect the detected command via \`scan\` before running \`init\`.`;
 
 function fail(message, code = 1) {
   console.error(`[provedead] ERROR: ${message}`);
@@ -125,9 +139,13 @@ function getRepoRoot(startDir = process.cwd()) {
   }
 }
 
-function getSessionPath(repoRoot) {
-  const relOrAbs = git(['rev-parse', '--git-path', 'provedead-session.json'], repoRoot);
+function getGitPath(repoRoot, name) {
+  const relOrAbs = git(['rev-parse', '--git-path', name], repoRoot);
   return resolve(repoRoot, relOrAbs);
+}
+
+function getSessionPath(repoRoot) {
+  return getGitPath(repoRoot, 'provedead-session.json');
 }
 
 function getHistoryPath() {
@@ -135,6 +153,45 @@ function getHistoryPath() {
     return resolve(process.env.PROVEDEAD_HISTORY_PATH);
   }
   return resolve(homedir(), '.provedead', 'history.jsonl');
+}
+
+function withRepoLock(repoRoot, fn) {
+  const lockPath = getGitPath(repoRoot, 'provedead.lock');
+  mkdirSync(dirname(lockPath), { recursive: true });
+  let fd;
+  try {
+    fd = openSync(lockPath, 'wx');
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      fail(
+        `Another provedead process holds the lock (${lockPath}). Wait for it to finish or remove the stale lock file.`
+      );
+    }
+    throw err;
+  }
+  let released = false;
+  const releaseLock = () => {
+    if (released) return;
+    released = true;
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  };
+  process.once('exit', releaseLock);
+  try {
+    return fn();
+  } finally {
+    process.removeListener('exit', releaseLock);
+    releaseLock();
+  }
 }
 
 function loadSession(repoRoot) {
@@ -161,7 +218,6 @@ function removeSession(repoRoot) {
 function readJsonSafe(filePath) {
   if (!existsSync(filePath)) return null;
   try {
-    // Strip basic JSONC comments if present (e.g. tsconfig.json)
     const raw = readFileSync(filePath, 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '');
@@ -176,26 +232,53 @@ function loadProjectConfig(repoRoot) {
   if (!existsSync(configPath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+    const timeoutSec =
+      parsed.timeoutSec !== undefined && Number.isFinite(Number(parsed.timeoutSec))
+        ? Number(parsed.timeoutSec)
+        : null;
     return {
       path: configPath,
       verify: typeof parsed.verify === 'string' ? parsed.verify.trim() : null,
       clean: Array.isArray(parsed.clean) ? parsed.clean.map(String) : parseListFlag(parsed.clean),
-      protect: Array.isArray(parsed.protect) ? parsed.protect.map(String) : parseListFlag(parsed.protect)
+      protect: Array.isArray(parsed.protect) ? parsed.protect.map(String) : parseListFlag(parsed.protect),
+      timeoutSec
     };
   } catch (err) {
     fail(`Invalid JSON in .provedead.json: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
-function detectProjectSettings(repoRoot) {
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+function detectPackageManager(projectDir, pkg) {
+  const pmField = typeof pkg?.packageManager === 'string' ? pkg.packageManager.toLowerCase() : '';
+  const win = process.platform === 'win32';
+  if (pmField.startsWith('pnpm@') || existsSync(resolve(projectDir, 'pnpm-lock.yaml'))) {
+    return { name: 'pnpm', run: (s) => `${win ? 'pnpm.cmd' : 'pnpm'} run ${s}`, test: `${win ? 'pnpm.cmd' : 'pnpm'} test` };
+  }
+  if (pmField.startsWith('yarn@') || existsSync(resolve(projectDir, 'yarn.lock'))) {
+    return { name: 'yarn', run: (s) => `${win ? 'yarn.cmd' : 'yarn'} ${s}`, test: `${win ? 'yarn.cmd' : 'yarn'} test` };
+  }
+  if (
+    pmField.startsWith('bun@') ||
+    existsSync(resolve(projectDir, 'bun.lock')) ||
+    existsSync(resolve(projectDir, 'bun.lockb'))
+  ) {
+    return { name: 'bun', run: (s) => `bun run ${s}`, test: 'bun test' };
+  }
+  const npm = win ? 'npm.cmd' : 'npm';
+  return { name: 'npm', run: (s) => `${npm} run ${s}`, test: `${npm} test` };
+}
+
+function detectProjectSettings(projectDir, repoRoot) {
   let verify = null;
   const clean = [];
   let ecosystem = 'unknown';
+  let packageManager = null;
 
-  const pkg = readJsonSafe(resolve(repoRoot, 'package.json'));
+  const pkg = readJsonSafe(resolve(projectDir, 'package.json'));
   if (pkg) {
     ecosystem = 'js-ts';
+    const pm = detectPackageManager(projectDir, pkg);
+    packageManager = pm.name;
     const scripts = pkg.scripts ?? {};
     const hasRealTest =
       typeof scripts.test === 'string' &&
@@ -203,54 +286,62 @@ function detectProjectSettings(repoRoot) {
       !/no test specified/i.test(scripts.test);
 
     if (typeof scripts.verify === 'string' && scripts.verify.trim()) {
-      verify = `${npmCmd} run verify`;
+      verify = pm.run('verify');
     } else if (scripts.build && hasRealTest) {
-      verify = `${npmCmd} run build && ${npmCmd} test`;
+      verify = `${pm.run('build')} && ${pm.test}`;
     } else if (scripts.typecheck && hasRealTest) {
-      verify = `${npmCmd} run typecheck && ${npmCmd} test`;
+      verify = `${pm.run('typecheck')} && ${pm.test}`;
     } else if (hasRealTest) {
-      verify = `${npmCmd} test`;
+      verify = pm.test;
     } else if (scripts.build) {
-      verify = `${npmCmd} run build`;
+      verify = pm.run('build');
     } else if (scripts.typecheck) {
-      verify = `${npmCmd} run typecheck`;
+      verify = pm.run('typecheck');
     }
 
-    const tsconfig = readJsonSafe(resolve(repoRoot, 'tsconfig.json'));
+    const tsconfig = readJsonSafe(resolve(projectDir, 'tsconfig.json'));
     const outDir = tsconfig?.compilerOptions?.outDir;
     if (typeof outDir === 'string' && outDir.trim()) {
       const norm = outDir.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
       if (norm && norm !== '.' && !norm.startsWith('..')) {
-        const tracked = git(['ls-files', '--', norm], repoRoot);
-        if (tracked.length === 0) {
-          clean.push(norm);
+        const relFromRepo = relative(repoRoot, resolve(projectDir, norm)).replace(/\\/g, '/');
+        if (relFromRepo && !relFromRepo.startsWith('..')) {
+          const tracked = git(['ls-files', '--', relFromRepo], repoRoot);
+          if (tracked.length === 0) {
+            clean.push(relFromRepo);
+          }
         }
       }
     }
-  } else if (existsSync(resolve(repoRoot, 'go.mod'))) {
+  } else if (existsSync(resolve(projectDir, 'go.mod'))) {
     ecosystem = 'go';
     verify = 'go test ./...';
-  } else if (existsSync(resolve(repoRoot, 'Cargo.toml'))) {
+  } else if (existsSync(resolve(projectDir, 'Cargo.toml'))) {
     ecosystem = 'rust';
     verify = 'cargo test';
   } else if (
-    existsSync(resolve(repoRoot, 'pyproject.toml')) ||
-    existsSync(resolve(repoRoot, 'pytest.ini'))
+    existsSync(resolve(projectDir, 'pyproject.toml')) ||
+    existsSync(resolve(projectDir, 'pytest.ini')) ||
+    existsSync(resolve(projectDir, 'setup.py'))
   ) {
     ecosystem = 'python';
     verify = 'pytest';
   }
 
-  return { ecosystem, verify, clean };
+  return { ecosystem, packageManager, verify, clean };
 }
 
-function resolveEffectiveSettings(repoRoot, flags) {
+function resolveEffectiveSettings(projectDir, repoRoot, flags) {
   const fileCfg = loadProjectConfig(repoRoot);
-  const auto = detectProjectSettings(repoRoot);
+  const auto = detectProjectSettings(projectDir, repoRoot);
 
   const flagVerify = typeof flags.verify === 'string' ? flags.verify.trim() : null;
   const flagClean = parseListFlag(flags.clean);
   const flagProtect = parseListFlag(flags.protect);
+  const flagTimeout =
+    flags.timeout !== undefined && Number.isFinite(Number(flags.timeout))
+      ? Number(flags.timeout)
+      : null;
 
   const verify = flagVerify || fileCfg?.verify || auto.verify;
   const verifySource = flagVerify
@@ -269,31 +360,41 @@ function resolveEffectiveSettings(repoRoot, flags) {
         : auto.clean;
 
   const protect = Array.from(new Set([...(fileCfg?.protect ?? []), ...flagProtect]));
+  const timeoutSec = flagTimeout ?? fileCfg?.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
+  if (!Number.isFinite(timeoutSec) || timeoutSec < 1) {
+    fail(`Invalid --timeout value "${flags.timeout ?? fileCfg?.timeoutSec}". Must be >= 1 second.`);
+  }
 
   return {
     ecosystem: auto.ecosystem,
+    packageManager: auto.packageManager,
     verify,
     verifySource,
     cleanRaw,
     protect,
+    timeoutSec,
     configFound: Boolean(fileCfg)
   };
 }
 
-function runShellCommand(command, cwd) {
+function runShellCommand(command, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
   const started = Date.now();
   const res = spawnSync(command, {
     cwd,
     shell: true,
     encoding: 'utf8',
-    timeout: 300_000
+    timeout: Math.round(timeoutSec * 1000)
   });
+  const timedOut = Boolean(res.error && res.error.code === 'ETIMEDOUT');
   return {
-    ok: res.status === 0,
-    status: res.status ?? -1,
+    ok: !timedOut && res.status === 0,
+    timedOut,
+    status: timedOut ? 124 : (res.status ?? -1),
     durationMs: Date.now() - started,
     stdout: (res.stdout ?? '').trim(),
-    stderr: (res.stderr ?? '').trim()
+    stderr: timedOut
+      ? `Verification command timed out after ${timeoutSec}s.`
+      : (res.stderr ?? '').trim()
   };
 }
 
@@ -305,65 +406,110 @@ function unquoteGitPath(p) {
   return trimmed;
 }
 
-function getWorkingTreeFiles(repoRoot) {
+function getWorkingTreeEntries(repoRoot) {
   const porcelain = execFileSync('git', ['status', '--porcelain=v1', '-uall'], {
     cwd: repoRoot,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   }).replace(/(\r?\n)+$/, '');
-  if (!porcelain) return [];
-  const files = new Set();
+  if (!porcelain) return { all: [], untracked: [], tracked: [] };
+  const all = new Set();
+  const untracked = new Set();
+  const tracked = new Set();
+
   for (const line of porcelain.split(/\r?\n/)) {
     if (line.length < 4) continue;
+    const statusCode = line.slice(0, 2);
     const rawPath = line.slice(3).trim();
-    if (rawPath.includes(' -> ')) {
-      const [fromPath, toPath] = rawPath.split(' -> ');
-      files.add(unquoteGitPath(fromPath));
-      files.add(unquoteGitPath(toPath));
-    } else {
-      files.add(unquoteGitPath(rawPath));
+    const paths = rawPath.includes(' -> ')
+      ? rawPath.split(' -> ').map(unquoteGitPath)
+      : [unquoteGitPath(rawPath)];
+    for (const p of paths) {
+      all.add(p);
+      if (statusCode === '??') untracked.add(p);
+      else tracked.add(p);
     }
   }
-  return Array.from(files).sort();
+  return {
+    all: Array.from(all).sort(),
+    untracked: Array.from(untracked).sort(),
+    tracked: Array.from(tracked).sort()
+  };
+}
+
+function getWorkingTreeFiles(repoRoot) {
+  return getWorkingTreeEntries(repoRoot).all;
+}
+
+/**
+ * Symlink-hardened path validator: walks every path segment from repoRoot to target,
+ * rejecting any symlink component and verifying realpath stays strictly inside realpath(repoRoot).
+ */
+function assertSafeCleanPath(repoRoot, rawDir) {
+  const cleaned = rawDir.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '.git' || cleaned.startsWith('.git/')) {
+    fail(`Refusing unsafe --clean directory: "${rawDir}".`);
+  }
+  if (isAbsolute(rawDir.trim())) {
+    fail(`Refusing absolute --clean path: "${rawDir}". Use a repo-relative path.`);
+  }
+
+  const realRoot = realpathSync(repoRoot);
+  const abs = resolve(realRoot, cleaned);
+  const rel = relative(realRoot, abs).replace(/\\/g, '/');
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel === '.git' || rel.startsWith('.git/')) {
+    fail(`Refusing --clean path outside repository root: "${rawDir}".`);
+  }
+
+  // Walk every segment from realRoot down to abs and forbid symlinks at any level (including broken symlinks).
+  const segments = rel.split('/').filter(Boolean);
+  let cursor = realRoot;
+  for (const seg of segments) {
+    cursor = join(cursor, seg);
+    let lst = null;
+    try {
+      lst = lstatSync(cursor);
+    } catch {
+      break;
+    }
+    if (lst.isSymbolicLink()) {
+      fail(`Refusing --clean "${rawDir}": path component "${relative(realRoot, cursor).replace(/\\/g, '/')}" is a symlink.`);
+    }
+    const realCur = realpathSync(cursor);
+    const relReal = relative(realRoot, realCur).replace(/\\/g, '/');
+    if (!relReal || relReal.startsWith('..') || isAbsolute(relReal)) {
+      fail(`Refusing --clean "${rawDir}": resolved real path escapes repository root.`);
+    }
+  }
+
+  const tracked = git(['ls-files', '--', rel], repoRoot);
+  if (tracked.length > 0) {
+    fail(
+      `Refusing --clean "${rel}": directory contains git-tracked files (${tracked.split(/\r?\n/)[0]}). Only untracked build artifacts may be cleaned.`
+    );
+  }
+  return rel;
 }
 
 function validateCleanDirs(repoRoot, rawDirs) {
   const normalized = [];
   for (const raw of rawDirs) {
-    const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
-    if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '.git' || cleaned.startsWith('.git/')) {
-      fail(`Refusing unsafe --clean directory: "${raw}".`);
-    }
-    const abs = resolve(repoRoot, cleaned);
-    const rel = relative(repoRoot, abs).replace(/\\/g, '/');
-    if (!rel || rel.startsWith('..') || rel === '.git' || rel.startsWith('.git/')) {
-      fail(`Refusing --clean path outside repository root: "${raw}".`);
-    }
-    const tracked = git(['ls-files', '--', rel], repoRoot);
-    if (tracked.length > 0) {
-      fail(
-        `Refusing --clean "${rel}": directory contains git-tracked files (${tracked.split(/\r?\n/)[0]}). Only untracked build artifacts may be cleaned.`
-      );
-    }
-    if (!normalized.includes(rel)) {
-      normalized.push(rel);
-    }
+    const rel = assertSafeCleanPath(repoRoot, raw);
+    if (!normalized.includes(rel)) normalized.push(rel);
   }
   return normalized;
 }
 
 function cleanBuildDirs(repoRoot, cleanDirs) {
+  const realRoot = realpathSync(repoRoot);
   for (const rel of cleanDirs) {
-    const abs = resolve(repoRoot, rel);
-    const checkRel = relative(repoRoot, abs).replace(/\\/g, '/');
-    if (!checkRel || checkRel.startsWith('..') || checkRel === '.git' || checkRel.startsWith('.git/')) {
-      fail(`Unsafe clean dir in session: "${rel}".`);
-    }
-    const tracked = git(['ls-files', '--', checkRel], repoRoot);
-    if (tracked.length > 0) {
-      fail(`Refusing to clean "${checkRel}": now contains git-tracked files.`);
-    }
+    const safeRel = assertSafeCleanPath(repoRoot, rel);
+    const abs = resolve(realRoot, safeRel);
     if (existsSync(abs)) {
+      // Double-check leaf is not a symlink right before deletion
+      if (lstatSync(abs).isSymbolicLink()) {
+        fail(`Refusing to clean symlink "${safeRel}".`);
+      }
       rmSync(abs, { recursive: true, force: true });
     }
   }
@@ -390,9 +536,46 @@ function findProtectedViolations(files, extraProtects = []) {
   });
 }
 
-function hardRevertTo(repoRoot, sha) {
+/**
+ * Safe rollback: restores tracked files via `git reset --hard <sha>`, and instead of
+ * permanently destroying untracked files with `git clean -fd`, moves them into a
+ * recovery folder inside `.git/provedead-backups/<timestamp>/` so unrelated work is never lost.
+ */
+function safeRevertTo(repoRoot, sha) {
+  const { untracked } = getWorkingTreeEntries(repoRoot);
+  let backupDir = null;
+  const backedUp = [];
+
+  if (untracked.length > 0) {
+    const stamp = `${makeTimestamp()}-${process.pid}`;
+    backupDir = getGitPath(repoRoot, `provedead-backups/${stamp}`);
+    mkdirSync(backupDir, { recursive: true });
+    for (const rel of untracked) {
+      const src = resolve(repoRoot, rel);
+      if (!existsSync(src)) continue;
+      const dst = resolve(backupDir, rel);
+      mkdirSync(dirname(dst), { recursive: true });
+      try {
+        renameSync(src, dst);
+        backedUp.push(rel);
+      } catch {
+        // Fallback if cross-device or locked: copy into backup then remove original
+        try {
+          cpSync(src, dst, { recursive: true });
+          rmSync(src, { recursive: true, force: true });
+          backedUp.push(rel);
+        } catch {
+          rmSync(src, { recursive: true, force: true });
+        }
+      }
+    }
+  }
+
   git(['reset', '--hard', sha], repoRoot);
+  // Clean any leftover empty untracked directories only
   git(['clean', '-fd'], repoRoot);
+
+  return { backupDir: backedUp.length > 0 ? backupDir : null, backedUp };
 }
 
 function getNumstat(repoRoot, fromRef, toRef) {
@@ -493,17 +676,33 @@ function appendHistoryEntry(repoRoot, session, totalLoc) {
   return historyPath;
 }
 
-// --- Read-only `scan` helper (local binaries only, zero edits) ---
+// --- Read-only multi-language `scan` (JS/TS, Python, Go, Rust; local binaries only) ---
 
 function collectTextFiles(dir, exts, out = []) {
   if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === '.git' || name === 'dist' || name === 'build' || name === '.next') {
+    if (
+      name === 'node_modules' ||
+      name === '.git' ||
+      name === 'dist' ||
+      name === 'build' ||
+      name === '.next' ||
+      name === 'target' ||
+      name === '.venv' ||
+      name === 'venv' ||
+      name === '__pycache__'
+    ) {
       continue;
     }
     const full = join(dir, name);
-    const st = statSync(full);
-    if (st.isDirectory()) {
+    let lst;
+    try {
+      lst = lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink()) continue;
+    if (lst.isDirectory()) {
       collectTextFiles(full, exts, out);
     } else if (exts.some((ext) => name.endsWith(ext))) {
       out.push(full);
@@ -520,21 +719,28 @@ function findLocalBin(scanRoot, repoRoot, name) {
   return existsSync(rootPath) ? rootPath : null;
 }
 
+function commandExists(cmd) {
+  const checker = process.platform === 'win32' ? 'where' : 'which';
+  const res = spawnSync(checker, [cmd], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return res.status === 0;
+}
+
 function stripAnsi(str) {
   // eslint-disable-next-line no-control-regex
   return str.replace(/\x1b\[[0-9;]*m/g, '');
 }
 
-function detectTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonText) {
+function detectJsTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonText) {
   const hints = [];
   const norm = filePath.replace(/\\/g, '/');
   const stem = basename(norm).replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
   const dir = dirname(norm);
+  const escStem = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  if (pkgRaw && new RegExp(`["'/]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\.[a-z]+)?["']`).test(pkgRaw)) {
+  if (pkgRaw && new RegExp(`["'/]${escStem}(?:\\.[a-z]+)?["']`).test(pkgRaw)) {
     hints.push('Referenced in package.json (possible exports/bin/main/scripts entrypoint)');
   }
-  if (configJsonText && new RegExp(`["']${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`).test(configJsonText)) {
+  if (configJsonText && new RegExp(`["']${escStem}["']`).test(configJsonText)) {
     hints.push('Filename stem appears in config/*.json (possible config-driven dispatch)');
   }
   if (/(^|\/)(page|layout|template|loading|error|global-error|not-found|route|default|middleware|proxy|instrumentation|sitemap|robots)\.[^/]+$/i.test(norm)) {
@@ -543,14 +749,12 @@ function detectTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonText)
 
   for (const rec of srcRecords) {
     if (rec.rel === norm) continue;
-    // Match exact Worker URL targets
     const workerMatches = rec.content.matchAll(/new\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"`]([^'"`]+)['"`]/g);
     for (const m of workerMatches) {
       if (m[1].includes(stem)) {
         hints.push(`Referenced via new Worker(new URL('${m[1]}')) in ${rec.rel}`);
       }
     }
-    // Match dynamic template import() scoped to the caller's directory or path prefix
     const dynMatches = rec.content.matchAll(/import\s*\(\s*`([^`]*\$\{[^}]+\}[^`]*)`\s*\)/g);
     for (const m of dynMatches) {
       const tpl = m[1];
@@ -572,6 +776,147 @@ function detectTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonText)
   return Array.from(new Set(hints));
 }
 
+function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
+  const pyFiles = collectTextFiles(scanRoot, ['.py']);
+  const corpus = pyFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
+  const hasDynamicImport = /importlib\.import_module|__import__/.test(corpus);
+
+  if (commandExists('ruff')) {
+    const res = runShellCommand('ruff check --select F401,F841 --output-format json .', scanRoot, 60);
+    analyzers.ruff = { available: true, exitCode: res.status };
+    try {
+      const items = JSON.parse(res.stdout || '[]');
+      for (const it of items) {
+        const rel = relative(scanRoot, it.filename).replace(/\\/g, '/');
+        const hints = [];
+        if (rel.endsWith('__init__.py')) hints.push('Re-export in __init__.py — check public package API');
+        if (it.code === 'F841') hints.push('Check for side effects on right-hand call before deleting line');
+        lintFindings.push({
+          file: rel,
+          line: it.location?.row ?? 1,
+          rule: `ruff:${it.code}`,
+          message: it.message,
+          hints
+        });
+      }
+    } catch {
+      analyzers.ruff.parseError = true;
+    }
+  } else {
+    analyzers.ruff = { available: false };
+  }
+
+  if (commandExists('vulture')) {
+    const res = runShellCommand('vulture . --min-confidence 80', scanRoot, 60);
+    analyzers.vulture = { available: true, exitCode: res.status };
+    for (const line of (res.stdout || '').split(/\r?\n/)) {
+      const m = line.match(/^(.+?):(\d+):\s+unused\s+(\w+)\s+'([^']+)'/);
+      if (m) {
+        const hints = [];
+        if (hasDynamicImport) hints.push('Repo uses importlib.import_module / __import__');
+        exportCandidates.push({
+          file: m[1].replace(/\\/g, '/'),
+          line: Number(m[2]),
+          name: m[4],
+          kind: m[3],
+          classification: hints.length ? 'likely-trap' : 'candidate-dead',
+          hints
+        });
+      }
+    }
+  } else {
+    analyzers.vulture = { available: false };
+  }
+}
+
+function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
+  const goFiles = collectTextFiles(scanRoot, ['.go']);
+  const corpus = goFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
+  const hasReflect = /reflect\.ValueOf|MethodByName|\/\/go:embed/.test(corpus);
+
+  if (commandExists('go')) {
+    const res = runShellCommand('go vet ./...', scanRoot, 90);
+    analyzers.goVet = { available: true, exitCode: res.status };
+    for (const line of `${res.stdout}\n${res.stderr}`.split(/\r?\n/)) {
+      const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s+(.+)$/);
+      if (m) {
+        lintFindings.push({ file: m[1], line: Number(m[2]), rule: 'go-vet', message: m[3], hints: [] });
+      }
+    }
+  } else {
+    analyzers.goVet = { available: false };
+  }
+
+  if (commandExists('deadcode')) {
+    const res = runShellCommand('deadcode ./...', scanRoot, 90);
+    analyzers.deadcode = { available: true, exitCode: res.status };
+    for (const line of (res.stdout || '').split(/\r?\n/)) {
+      const m = line.match(/^([^:\s]+\.go):(\d+):\d+:\s+unreachable func:\s+(.+)$/);
+      if (m) {
+        const hints = [];
+        if (hasReflect) hints.push('Repo uses reflection or //go:embed — verify dynamic callers');
+        if (/^[A-Z]/.test(m[3])) hints.push('Exported Go identifier — check external module consumers');
+        exportCandidates.push({
+          file: m[1].replace(/\\/g, '/'),
+          line: Number(m[2]),
+          name: m[3],
+          kind: 'func',
+          classification: hints.length ? 'likely-trap' : 'candidate-dead',
+          hints
+        });
+      }
+    }
+  } else {
+    analyzers.deadcode = { available: false };
+  }
+}
+
+function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
+  if (!commandExists('cargo')) {
+    analyzers.cargoCheck = { available: false };
+    return;
+  }
+  const res = runShellCommand('cargo check --all-targets --message-format=json', scanRoot, 120);
+  analyzers.cargoCheck = { available: true, exitCode: res.status };
+  for (const line of (res.stdout || '').split(/\r?\n/)) {
+    if (!line.startsWith('{')) continue;
+    try {
+      const msg = JSON.parse(line);
+      const code = msg?.message?.code?.code;
+      if (code === 'dead_code' || code === 'unused_imports' || code === 'unused_variables') {
+        const span = msg.message.spans?.[0];
+        if (!span) continue;
+        const rel = span.file_name.replace(/\\/g, '/');
+        const hints = [];
+        const text = (span.text?.[0]?.text ?? '').trim();
+        if (/no_mangle|extern\s+"C"|cfg\(/.test(text)) {
+          hints.push('Feature-gated or FFI item — check Cargo features / targets before cutting');
+        }
+        if (code === 'dead_code') {
+          exportCandidates.push({
+            file: rel,
+            line: span.line_start,
+            name: msg.message.message,
+            kind: 'rust-dead-code',
+            classification: hints.length ? 'likely-trap' : 'candidate-dead',
+            hints
+          });
+        } else {
+          lintFindings.push({
+            file: rel,
+            line: span.line_start,
+            rule: `rustc:${code}`,
+            message: msg.message.message,
+            hints
+          });
+        }
+      }
+    } catch {
+      // ignore non-json lines
+    }
+  }
+}
+
 function cmdScan(flags) {
   const repoRoot = getRepoRoot();
   const cwd = process.cwd();
@@ -582,97 +927,105 @@ function cmdScan(flags) {
     existsSync(resolve(cwd, 'Cargo.toml'))
       ? cwd
       : repoRoot;
-  const settings = resolveEffectiveSettings(scanRoot, flags);
+  const settings = resolveEffectiveSettings(scanRoot, repoRoot, flags);
 
-  const pkgPath = resolve(scanRoot, 'package.json');
-  const pkgRaw = existsSync(pkgPath) ? readFileSync(pkgPath, 'utf8') : '';
-  const configFiles = collectTextFiles(resolve(scanRoot, 'config'), ['.json', '.yaml', '.yml']);
-  const configText = configFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
-  const srcFiles = collectTextFiles(resolve(scanRoot, 'src'), ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']);
-  const srcRecords = srcFiles.map((f) => ({
-    abs: f,
-    rel: relative(scanRoot, f).replace(/\\/g, '/'),
-    content: readFileSync(f, 'utf8')
-  }));
-  const corpusText = srcRecords.map((r) => r.content).join('\n');
-
-  const analyzers = { knip: null, eslint: null };
+  const analyzers = {};
   const fileCandidates = [];
   const exportCandidates = [];
   const lintFindings = [];
 
-  const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
-  if (knipBin) {
-    const res = runShellCommand(`"${knipBin}" --reporter json`, scanRoot);
-    analyzers.knip = { available: true, exitCode: res.status };
-    try {
-      const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
-      for (const f of parsed.files ?? []) {
-        const hints = detectTrapHints(scanRoot, f, srcRecords, pkgRaw, configText);
-        fileCandidates.push({
-          file: f,
-          classification: hints.length > 0 ? 'likely-trap' : 'candidate-dead',
-          hints
-        });
-      }
-      for (const issue of parsed.issues ?? []) {
-        for (const exp of issue.exports ?? []) {
-          const dynamicLookup = new RegExp(`\\[[^\\]]*\\$\\{|\\[[^\\]]*\\+`).test(corpusText);
-          exportCandidates.push({
-            file: issue.file,
-            name: exp.name,
-            line: exp.line,
-            kind: 'export',
-            classification: dynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
-            hints: dynamicLookup ? ['Repo contains computed bracket property lookups'] : []
+  if (settings.ecosystem === 'js-ts') {
+    const pkgPath = resolve(scanRoot, 'package.json');
+    const pkgRaw = existsSync(pkgPath) ? readFileSync(pkgPath, 'utf8') : '';
+    const configFiles = collectTextFiles(resolve(scanRoot, 'config'), ['.json', '.yaml', '.yml']);
+    const configText = configFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
+    const srcFiles = collectTextFiles(resolve(scanRoot, 'src'), ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']);
+    const srcRecords = srcFiles.map((f) => ({
+      abs: f,
+      rel: relative(scanRoot, f).replace(/\\/g, '/'),
+      content: readFileSync(f, 'utf8')
+    }));
+    const corpusText = srcRecords.map((r) => r.content).join('\n');
+
+    const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
+    if (knipBin) {
+      const res = runShellCommand(`"${knipBin}" --reporter json`, scanRoot, 90);
+      analyzers.knip = { available: true, exitCode: res.status };
+      try {
+        const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
+        for (const f of parsed.files ?? []) {
+          const hints = detectJsTrapHints(scanRoot, f, srcRecords, pkgRaw, configText);
+          fileCandidates.push({
+            file: f,
+            classification: hints.length > 0 ? 'likely-trap' : 'candidate-dead',
+            hints
           });
         }
-      }
-    } catch {
-      analyzers.knip.parseError = true;
-    }
-  } else {
-    analyzers.knip = { available: false };
-  }
-
-  const eslintBin = findLocalBin(scanRoot, repoRoot, 'eslint');
-  if (eslintBin && existsSync(resolve(scanRoot, 'src'))) {
-    const res = runShellCommand(`"${eslintBin}" src --format json`, scanRoot);
-    analyzers.eslint = { available: true, exitCode: res.status };
-    try {
-      const parsed = JSON.parse(res.stdout || '[]');
-      for (const fileRes of parsed) {
-        const rel = relative(scanRoot, fileRes.filePath).replace(/\\/g, '/');
-        for (const msg of fileRes.messages ?? []) {
-          if (
-            msg.ruleId === '@typescript-eslint/no-unused-vars' ||
-            msg.ruleId === 'no-unused-vars' ||
-            msg.ruleId === 'no-unreachable'
-          ) {
-            const srcLine = (readFileSync(fileRes.filePath, 'utf8').split(/\r?\n/)[msg.line - 1] ?? '').trim();
-            const hints = [];
-            if (/\bawait\b|\w+\s*\(/.test(srcLine) && msg.ruleId !== 'no-unreachable') {
-              hints.push('Assigned from function/await call — check for side effects before deleting statement');
-            }
-            if (/error|middleware|handler/i.test(rel) && /defined but never used/i.test(msg.message)) {
-              hints.push('Check function arity (e.g. 4-arg Express error handler) — prefix with _ instead of removing');
-            }
-            lintFindings.push({
-              file: rel,
-              line: msg.line,
-              rule: msg.ruleId,
-              message: msg.message,
-              source: srcLine,
-              hints
+        for (const issue of parsed.issues ?? []) {
+          for (const exp of issue.exports ?? []) {
+            const dynamicLookup = /\[[^\]]*\$\{|\[[^\]]*\+/.test(corpusText);
+            exportCandidates.push({
+              file: issue.file,
+              name: exp.name,
+              line: exp.line,
+              kind: 'export',
+              classification: dynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
+              hints: dynamicLookup ? ['Repo contains computed bracket property lookups'] : []
             });
           }
         }
+      } catch {
+        analyzers.knip.parseError = true;
       }
-    } catch {
-      analyzers.eslint.parseError = true;
+    } else {
+      analyzers.knip = { available: false };
     }
-  } else {
-    analyzers.eslint = { available: false };
+
+    const eslintBin = findLocalBin(scanRoot, repoRoot, 'eslint');
+    if (eslintBin && existsSync(resolve(scanRoot, 'src'))) {
+      const res = runShellCommand(`"${eslintBin}" src --format json`, scanRoot, 90);
+      analyzers.eslint = { available: true, exitCode: res.status };
+      try {
+        const parsed = JSON.parse(res.stdout || '[]');
+        for (const fileRes of parsed) {
+          const rel = relative(scanRoot, fileRes.filePath).replace(/\\/g, '/');
+          for (const msg of fileRes.messages ?? []) {
+            if (
+              msg.ruleId === '@typescript-eslint/no-unused-vars' ||
+              msg.ruleId === 'no-unused-vars' ||
+              msg.ruleId === 'no-unreachable'
+            ) {
+              const srcLine = (readFileSync(fileRes.filePath, 'utf8').split(/\r?\n/)[msg.line - 1] ?? '').trim();
+              const hints = [];
+              if (/\bawait\b|\w+\s*\(/.test(srcLine) && msg.ruleId !== 'no-unreachable') {
+                hints.push('Assigned from function/await call — check for side effects before deleting statement');
+              }
+              if (/error|middleware|handler/i.test(rel) && /defined but never used/i.test(msg.message)) {
+                hints.push('Check function arity (e.g. 4-arg Express error handler) — prefix with _ instead of removing');
+              }
+              lintFindings.push({
+                file: rel,
+                line: msg.line,
+                rule: msg.ruleId,
+                message: msg.message,
+                source: srcLine,
+                hints
+              });
+            }
+          }
+        }
+      } catch {
+        analyzers.eslint.parseError = true;
+      }
+    } else {
+      analyzers.eslint = { available: false };
+    }
+  } else if (settings.ecosystem === 'python') {
+    scanPython(scanRoot, analyzers, lintFindings, exportCandidates);
+  } else if (settings.ecosystem === 'go') {
+    scanGo(scanRoot, analyzers, exportCandidates, lintFindings);
+  } else if (settings.ecosystem === 'rust') {
+    scanRust(scanRoot, analyzers, exportCandidates, lintFindings);
   }
 
   const report = {
@@ -680,11 +1033,13 @@ function cmdScan(flags) {
     repoRoot,
     scanRoot,
     ecosystem: settings.ecosystem,
+    packageManager: settings.packageManager,
     detected: {
       verify: settings.verify,
       verifySource: settings.verifySource,
       cleanDirs: settings.cleanRaw,
       extraProtects: settings.protect,
+      timeoutSec: settings.timeoutSec,
       configFound: settings.configFound
     },
     analyzers,
@@ -704,13 +1059,17 @@ function cmdScan(flags) {
     return;
   }
 
+  const analyzerSummary = Object.entries(analyzers)
+    .map(([k, v]) => `${k}=${v.available ? 'local' : 'not installed'}`)
+    .join(', ');
+
   const lines = [
-    `PROVEDEAD SCAN (read-only) — ${basename(scanRoot)}`,
+    `PROVEDEAD SCAN (read-only) — ${basename(scanRoot)} [${settings.ecosystem}${settings.packageManager ? '/' + settings.packageManager : ''}]`,
     '────────────────────────────────────────────────────────────',
-    `Verify:    ${settings.verify ?? '(none detected — pass --verify)'} [${settings.verifySource}]`,
+    `Verify:    ${settings.verify ?? '(none detected — pass --verify)'} [${settings.verifySource}, timeout ${settings.timeoutSec}s]`,
     `Clean:     ${settings.cleanRaw.length ? settings.cleanRaw.join(', ') : '(none)'}`,
-    `Analyzers: knip=${analyzers.knip.available ? 'local' : 'not installed'}, eslint=${analyzers.eslint.available ? 'local' : 'not installed'}`,
-    `Summary:   ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export(s), ${report.summary.lintFindings} lint finding(s)`
+    `Analyzers: ${analyzerSummary || '(none)'}`,
+    `Summary:   ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export/symbol(s), ${report.summary.lintFindings} lint finding(s)`
   ];
 
   if (fileCandidates.length) {
@@ -722,7 +1081,7 @@ function cmdScan(flags) {
     }
   }
   if (exportCandidates.length) {
-    lines.push('', 'Export Candidates:');
+    lines.push('', 'Export / Symbol Candidates:');
     for (const e of exportCandidates) {
       const detail = e.hints.length ? ` — ${e.hints.join('; ')}` : '';
       lines.push(`  - ${e.file}:${e.line} ${e.name}${detail}`);
@@ -735,110 +1094,118 @@ function cmdScan(flags) {
       lines.push(`  - ${l.file}:${l.line} [${l.rule}] ${l.message}${detail}`);
     }
   }
-  lines.push('', 'Next: run `node provedead.mjs init` to start an isolated cleanup branch.');
+  lines.push('', 'Next: review the Verify command above, then run `node provedead.mjs init` on a clean repo.');
   console.log(lines.join('\n'));
 }
 
 function cmdInit(flags) {
   const repoRoot = getRepoRoot();
-  const sessionPath = getSessionPath(repoRoot);
-  if (existsSync(sessionPath)) {
-    fail('A provedead session is already active. Run `receipt --close` or `abort` first.');
-  }
+  withRepoLock(repoRoot, () => {
+    const sessionPath = getSessionPath(repoRoot);
+    if (existsSync(sessionPath)) {
+      fail('A provedead session is already active. Run `receipt --close` or `abort` first.');
+    }
 
-  const settings = resolveEffectiveSettings(repoRoot, flags);
-  const verifyCmd = settings.verify;
-  if (!verifyCmd || typeof verifyCmd !== 'string' || !verifyCmd.trim()) {
-    fail(
-      'Could not auto-detect a verification command. Add `.provedead.json` or pass `--verify "<cmd>"`.'
+    const settings = resolveEffectiveSettings(repoRoot, repoRoot, flags);
+    const verifyCmd = settings.verify;
+    if (!verifyCmd || typeof verifyCmd !== 'string' || !verifyCmd.trim()) {
+      fail(
+        'Could not auto-detect a verification command. Add `.provedead.json` or pass `--verify "<cmd>"`.'
+      );
+    }
+    if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(verifyCmd))) {
+      fail(`Refusing trivial verification command: "${verifyCmd}". Provide a real build/test command.`);
+    }
+
+    const dirty = getWorkingTreeFiles(repoRoot);
+    if (dirty.length > 0) {
+      fail(
+        `Working tree is dirty (${dirty.length} path(s): ${dirty.slice(0, 5).join(', ')}). Commit or stash changes before running provedead.`
+      );
+    }
+
+    const cleanDirs = validateCleanDirs(repoRoot, settings.cleanRaw);
+    const extraProtects = settings.protect;
+
+    const baseBranchRaw = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+    const baseDetached = baseBranchRaw === 'HEAD';
+    if (baseDetached && !flags['allow-detached']) {
+      fail('HEAD is detached. Checkout a branch first or pass --allow-detached.');
+    }
+    const baseSha = git(['rev-parse', 'HEAD'], repoRoot);
+    const cutBranch = `provedead/cut-${makeTimestamp()}`;
+
+    git(['checkout', '-b', cutBranch], repoRoot);
+
+    cleanBuildDirs(repoRoot, cleanDirs);
+    const baseline = runShellCommand(verifyCmd, repoRoot, settings.timeoutSec);
+    if (!baseline.ok) {
+      safeRevertTo(repoRoot, baseSha);
+      git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
+      git(['branch', '-D', cutBranch], repoRoot);
+      fail(
+        `Baseline verification ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baseline.stderr || baseline.stdout}`
+      );
+    }
+
+    const postBaselineDirty = getWorkingTreeFiles(repoRoot);
+    if (postBaselineDirty.length > 0) {
+      safeRevertTo(repoRoot, baseSha);
+      git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
+      git(['branch', '-D', cutBranch], repoRoot);
+      fail(
+        `Baseline verification dirtied the working tree (${postBaselineDirty.join(', ')}). Fix build/gitignore before cutting.`
+      );
+    }
+
+    const session = {
+      version: VERSION,
+      repoRoot,
+      ecosystem: settings.ecosystem,
+      packageManager: settings.packageManager,
+      baseBranch: baseDetached ? null : baseBranchRaw,
+      baseDetached,
+      baseSha,
+      cutBranch,
+      lastSha: baseSha,
+      verifyCmd,
+      verifySource: settings.verifySource,
+      timeoutSec: settings.timeoutSec,
+      cleanDirs,
+      extraProtects,
+      startedAt: new Date().toISOString(),
+      baselineDurationMs: baseline.durationMs,
+      cuts: [],
+      reverted: [],
+      blocked: [],
+      skipped: []
+    };
+
+    saveSession(repoRoot, session);
+    console.log(
+      JSON.stringify(
+        {
+          status: 'initialized',
+          version: VERSION,
+          ecosystem: settings.ecosystem,
+          packageManager: settings.packageManager,
+          repoRoot,
+          baseBranch: session.baseBranch ?? '(detached)',
+          baseSha,
+          cutBranch,
+          verifyCmd,
+          verifySource: settings.verifySource,
+          timeoutSec: settings.timeoutSec,
+          cleanDirs,
+          extraProtects,
+          baselinePassed: true,
+          baselineDurationMs: baseline.durationMs
+        },
+        null,
+        2
+      )
     );
-  }
-  if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(verifyCmd))) {
-    fail(`Refusing trivial verification command: "${verifyCmd}". Provide a real build/test command.`);
-  }
-
-  const dirty = getWorkingTreeFiles(repoRoot);
-  if (dirty.length > 0) {
-    fail(
-      `Working tree is dirty (${dirty.length} path(s): ${dirty.slice(0, 5).join(', ')}). Commit or stash changes before running provedead.`
-    );
-  }
-
-  const cleanDirs = validateCleanDirs(repoRoot, settings.cleanRaw);
-  const extraProtects = settings.protect;
-
-  const baseBranchRaw = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
-  const baseDetached = baseBranchRaw === 'HEAD';
-  if (baseDetached && !flags['allow-detached']) {
-    fail('HEAD is detached. Checkout a branch first or pass --allow-detached.');
-  }
-  const baseSha = git(['rev-parse', 'HEAD'], repoRoot);
-  const cutBranch = `provedead/cut-${makeTimestamp()}`;
-
-  git(['checkout', '-b', cutBranch], repoRoot);
-
-  cleanBuildDirs(repoRoot, cleanDirs);
-  const baseline = runShellCommand(verifyCmd, repoRoot);
-  if (!baseline.ok) {
-    hardRevertTo(repoRoot, baseSha);
-    git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
-    git(['branch', '-D', cutBranch], repoRoot);
-    fail(
-      `Baseline verification failed (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baseline.stderr || baseline.stdout}`
-    );
-  }
-
-  const postBaselineDirty = getWorkingTreeFiles(repoRoot);
-  if (postBaselineDirty.length > 0) {
-    hardRevertTo(repoRoot, baseSha);
-    git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
-    git(['branch', '-D', cutBranch], repoRoot);
-    fail(
-      `Baseline verification dirtied the working tree (${postBaselineDirty.join(', ')}). Fix build/gitignore before cutting.`
-    );
-  }
-
-  const session = {
-    version: VERSION,
-    repoRoot,
-    baseBranch: baseDetached ? null : baseBranchRaw,
-    baseDetached,
-    baseSha,
-    cutBranch,
-    lastSha: baseSha,
-    verifyCmd,
-    verifySource: settings.verifySource,
-    cleanDirs,
-    extraProtects,
-    startedAt: new Date().toISOString(),
-    baselineDurationMs: baseline.durationMs,
-    cuts: [],
-    reverted: [],
-    blocked: [],
-    skipped: []
-  };
-
-  saveSession(repoRoot, session);
-  console.log(
-    JSON.stringify(
-      {
-        status: 'initialized',
-        version: VERSION,
-        repoRoot,
-        baseBranch: session.baseBranch ?? '(detached)',
-        baseSha,
-        cutBranch,
-        verifyCmd,
-        verifySource: settings.verifySource,
-        cleanDirs,
-        extraProtects,
-        baselinePassed: true,
-        baselineDurationMs: baseline.durationMs
-      },
-      null,
-      2
-    )
-  );
+  });
 }
 
 function assertSessionIntegrity(repoRoot, session) {
@@ -858,135 +1225,148 @@ function assertSessionIntegrity(repoRoot, session) {
 
 function cmdCommitCut(flags) {
   const repoRoot = getRepoRoot();
-  const session = loadSession(repoRoot);
-  assertSessionIntegrity(repoRoot, session);
+  withRepoLock(repoRoot, () => {
+    const session = loadSession(repoRoot);
+    assertSessionIntegrity(repoRoot, session);
 
-  const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
-  if (!reason) {
-    fail('Missing required --reason "<evidence for why this code is dead>".');
-  }
-  const target = typeof flags.target === 'string' ? flags.target.trim() : '';
+    const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
+    if (!reason) {
+      fail('Missing required --reason "<evidence for why this code is dead>".');
+    }
+    const target = typeof flags.target === 'string' ? flags.target.trim() : '';
 
-  const changedFiles = getWorkingTreeFiles(repoRoot);
-  if (changedFiles.length === 0) {
-    fail('No working-tree changes detected to verify or commit.');
-  }
+    const changedFiles = getWorkingTreeFiles(repoRoot);
+    if (changedFiles.length === 0) {
+      fail('No working-tree changes detected to verify or commit.');
+    }
 
-  const violations = findProtectedViolations(changedFiles, session.extraProtects ?? []);
-  if (violations.length > 0) {
-    hardRevertTo(repoRoot, session.lastSha);
-    session.blocked.push({
+    const violations = findProtectedViolations(changedFiles, session.extraProtects ?? []);
+    if (violations.length > 0) {
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      session.blocked.push({
+        at: new Date().toISOString(),
+        target: target || changedFiles.join(', '),
+        reason,
+        violations,
+        backupDir: backup.backupDir
+      });
+      saveSession(repoRoot, session);
+      console.log(
+        JSON.stringify(
+          {
+            status: 'blocked',
+            revertedTo: session.lastSha,
+            violations,
+            backupDir: backup.backupDir,
+            backedUpUntracked: backup.backedUp,
+            message: 'Protected path touched. Tracked edits reverted; any untracked files were backed up.'
+          },
+          null,
+          2
+        )
+      );
+      process.exit(2);
+    }
+
+    cleanBuildDirs(repoRoot, session.cleanDirs ?? []);
+    const verify = runShellCommand(session.verifyCmd, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
+    if (!verify.ok) {
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      const entry = {
+        at: new Date().toISOString(),
+        target: target || changedFiles.join(', '),
+        reason,
+        files: changedFiles,
+        timedOut: verify.timedOut,
+        exitCode: verify.status,
+        backupDir: backup.backupDir,
+        errorSnippet: (verify.stderr || verify.stdout).slice(0, 500)
+      };
+      session.reverted.push(entry);
+      saveSession(repoRoot, session);
+      console.log(
+        JSON.stringify(
+          {
+            status: 'reverted',
+            timedOut: verify.timedOut,
+            revertedTo: session.lastSha,
+            exitCode: verify.status,
+            files: changedFiles,
+            backupDir: backup.backupDir,
+            backedUpUntracked: backup.backedUp,
+            errorSnippet: entry.errorSnippet
+          },
+          null,
+          2
+        )
+      );
+      process.exit(3);
+    }
+
+    const postVerifyFiles = getWorkingTreeFiles(repoRoot);
+    const postViolations = findProtectedViolations(postVerifyFiles, session.extraProtects ?? []);
+    if (postViolations.length > 0) {
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      session.blocked.push({
+        at: new Date().toISOString(),
+        target: target || postVerifyFiles.join(', '),
+        reason,
+        violations: postViolations,
+        backupDir: backup.backupDir
+      });
+      saveSession(repoRoot, session);
+      fail(`Protected paths modified during verify (${postViolations.join(', ')}). Reverted.`, 2);
+    }
+
+    git(['add', '-A'], repoRoot);
+    const summaryTarget = target || postVerifyFiles[0];
+    const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.durationMs}ms)`;
+    git(['commit', '-m', commitMsg], repoRoot);
+
+    const newSha = git(['rev-parse', 'HEAD'], repoRoot);
+    const numstat = getNumstat(repoRoot, session.lastSha, newSha);
+    session.lastSha = newSha;
+    session.cuts.push({
       at: new Date().toISOString(),
-      target: target || changedFiles.join(', '),
+      sha: newSha,
+      target: summaryTarget,
       reason,
-      violations
+      files: postVerifyFiles,
+      loc: numstat,
+      verifyDurationMs: verify.durationMs
     });
     saveSession(repoRoot, session);
+
     console.log(
       JSON.stringify(
         {
-          status: 'blocked',
-          revertedTo: session.lastSha,
-          violations,
-          message: 'Protected path touched. All staged, unstaged, and untracked changes reverted.'
+          status: 'committed',
+          sha: newSha,
+          target: summaryTarget,
+          files: postVerifyFiles,
+          loc: numstat,
+          verifyDurationMs: verify.durationMs
         },
         null,
         2
       )
     );
-    process.exit(2);
-  }
-
-  cleanBuildDirs(repoRoot, session.cleanDirs ?? []);
-  const verify = runShellCommand(session.verifyCmd, repoRoot);
-  if (!verify.ok) {
-    hardRevertTo(repoRoot, session.lastSha);
-    const entry = {
-      at: new Date().toISOString(),
-      target: target || changedFiles.join(', '),
-      reason,
-      files: changedFiles,
-      exitCode: verify.status,
-      errorSnippet: (verify.stderr || verify.stdout).slice(0, 500)
-    };
-    session.reverted.push(entry);
-    saveSession(repoRoot, session);
-    console.log(
-      JSON.stringify(
-        {
-          status: 'reverted',
-          revertedTo: session.lastSha,
-          exitCode: verify.status,
-          files: changedFiles,
-          errorSnippet: entry.errorSnippet
-        },
-        null,
-        2
-      )
-    );
-    process.exit(3);
-  }
-
-  const postVerifyFiles = getWorkingTreeFiles(repoRoot);
-  const postViolations = findProtectedViolations(postVerifyFiles, session.extraProtects ?? []);
-  if (postViolations.length > 0) {
-    hardRevertTo(repoRoot, session.lastSha);
-    session.blocked.push({
-      at: new Date().toISOString(),
-      target: target || postVerifyFiles.join(', '),
-      reason,
-      violations: postViolations
-    });
-    saveSession(repoRoot, session);
-    fail(`Protected paths modified during verify (${postViolations.join(', ')}). Reverted.`, 2);
-  }
-
-  git(['add', '-A'], repoRoot);
-  const summaryTarget = target || postVerifyFiles[0];
-  const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.durationMs}ms)`;
-  git(['commit', '-m', commitMsg], repoRoot);
-
-  const newSha = git(['rev-parse', 'HEAD'], repoRoot);
-  const numstat = getNumstat(repoRoot, session.lastSha, newSha);
-  session.lastSha = newSha;
-  session.cuts.push({
-    at: new Date().toISOString(),
-    sha: newSha,
-    target: summaryTarget,
-    reason,
-    files: postVerifyFiles,
-    loc: numstat,
-    verifyDurationMs: verify.durationMs
   });
-  saveSession(repoRoot, session);
-
-  console.log(
-    JSON.stringify(
-      {
-        status: 'committed',
-        sha: newSha,
-        target: summaryTarget,
-        files: postVerifyFiles,
-        loc: numstat,
-        verifyDurationMs: verify.durationMs
-      },
-      null,
-      2
-    )
-  );
 }
 
 function cmdSkip(flags) {
   const repoRoot = getRepoRoot();
-  const session = loadSession(repoRoot);
-  const target = typeof flags.target === 'string' ? flags.target.trim() : '';
-  const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
-  if (!target || !reason) {
-    fail('Usage: skip --target "<file or symbol>" --reason "<why kept/skipped>"');
-  }
-  session.skipped.push({ at: new Date().toISOString(), target, reason });
-  saveSession(repoRoot, session);
-  console.log(JSON.stringify({ status: 'skipped-recorded', target, reason }));
+  withRepoLock(repoRoot, () => {
+    const session = loadSession(repoRoot);
+    const target = typeof flags.target === 'string' ? flags.target.trim() : '';
+    const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
+    if (!target || !reason) {
+      fail('Usage: skip --target "<file or symbol>" --reason "<why kept/skipped>"');
+    }
+    session.skipped.push({ at: new Date().toISOString(), target, reason });
+    saveSession(repoRoot, session);
+    console.log(JSON.stringify({ status: 'skipped-recorded', target, reason }));
+  });
 }
 
 function cmdStatus() {
@@ -1002,6 +1382,7 @@ function cmdStatus() {
         baseSha: session.baseSha,
         lastSha: session.lastSha,
         verifyCmd: session.verifyCmd,
+        timeoutSec: session.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
         cleanDirs: session.cleanDirs ?? [],
         extraProtects: session.extraProtects ?? [],
         cuts: session.cuts.length,
@@ -1018,99 +1399,97 @@ function cmdStatus() {
 
 function cmdReceipt(flags) {
   const repoRoot = getRepoRoot();
-  const session = loadSession(repoRoot);
-  assertSessionIntegrity(repoRoot, session);
+  withRepoLock(repoRoot, () => {
+    const session = loadSession(repoRoot);
+    assertSessionIntegrity(repoRoot, session);
 
-  const dirty = getWorkingTreeFiles(repoRoot);
-  if (dirty.length > 0) {
-    fail(
-      `Uncommitted changes remain (${dirty.join(', ')}). Run commit-cut or abort before printing receipt.`
-    );
-  }
-
-  const totalLoc = getNumstat(repoRoot, session.baseSha, session.lastSha);
-  const undoCommands = undoCommandsFor(session);
-  let historyPath = null;
-  if (flags.close && !flags['no-history']) {
-    historyPath = appendHistoryEntry(repoRoot, session, totalLoc);
-  }
-
-  if (flags.json) {
-    console.log(
-      JSON.stringify(
-        {
-          version: VERSION,
-          cutBranch: session.cutBranch,
-          baseBranch: session.baseBranch ?? '(detached)',
-          baseSha: session.baseSha,
-          headSha: session.lastSha,
-          verifyCmd: session.verifyCmd,
-          cleanDirs: session.cleanDirs ?? [],
-          totalLoc,
-          cuts: session.cuts,
-          reverted: session.reverted,
-          blocked: session.blocked,
-          skipped: session.skipped,
-          undoCommands,
-          undoCmd: undoCommands.join(' && '),
-          historyPath
-        },
-        null,
-        2
-      )
-    );
-    if (flags.close) {
-      removeSession(repoRoot);
+    const dirty = getWorkingTreeFiles(repoRoot);
+    if (dirty.length > 0) {
+      fail(
+        `Uncommitted changes remain (${dirty.join(', ')}). Run commit-cut or abort before printing receipt.`
+      );
     }
-    return;
-  }
 
-  const lines = [
-    `PROVEDEAD RECEIPT (branch: ${session.cutBranch})`,
-    '────────────────────────────────────────────────────────────',
-    `Base:      ${session.baseBranch ?? '(detached)'} @ ${session.baseSha.slice(0, 8)}`,
-    `Head:      ${session.cutBranch} @ ${session.lastSha.slice(0, 8)} (${session.cuts.length} atomic commit(s))`,
-    `Diff:      +${totalLoc.added} / -${totalLoc.deleted} lines (net ${totalLoc.net}) across ${totalLoc.filesChanged} file(s)`,
-    `Verify:    ${session.verifyCmd} (PASS on every committed cut)`,
-    ...(session.cleanDirs?.length ? [`Cleaned:   ${session.cleanDirs.join(', ')} before every verify`] : []),
-    `Reverted:  ${session.reverted.length} cut(s) failed verification`,
-    `Blocked:   ${session.blocked.length} cut(s) touched protected paths`,
-    `Skipped:   ${session.skipped.length} candidate(s) kept intentionally`
-  ];
+    const totalLoc = getNumstat(repoRoot, session.baseSha, session.lastSha);
+    const undoCommands = undoCommandsFor(session);
+    let historyPath = null;
+    if (flags.close && !flags['no-history']) {
+      historyPath = appendHistoryEntry(repoRoot, session, totalLoc);
+    }
 
-  if (session.cuts.length > 0) {
-    lines.push('', 'Committed Cuts:');
-    for (const c of session.cuts) {
-      lines.push(`  - [${c.sha.slice(0, 7)}] ${c.target} (+${c.loc.added}/-${c.loc.deleted}) — ${c.reason}`);
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          {
+            version: VERSION,
+            cutBranch: session.cutBranch,
+            baseBranch: session.baseBranch ?? '(detached)',
+            baseSha: session.baseSha,
+            headSha: session.lastSha,
+            verifyCmd: session.verifyCmd,
+            cleanDirs: session.cleanDirs ?? [],
+            totalLoc,
+            cuts: session.cuts,
+            reverted: session.reverted,
+            blocked: session.blocked,
+            skipped: session.skipped,
+            undoCommands,
+            undoCmd: undoCommands.join(' && '),
+            historyPath
+          },
+          null,
+          2
+        )
+      );
+      if (flags.close) removeSession(repoRoot);
+      return;
     }
-  }
-  if (session.reverted.length > 0) {
-    lines.push('', 'Auto-Reverted:');
-    for (const r of session.reverted) {
-      lines.push(`  - ${r.target} (exit ${r.exitCode})`);
-    }
-  }
-  if (session.blocked.length > 0) {
-    lines.push('', 'Blocked (Protected Paths):');
-    for (const b of session.blocked) {
-      lines.push(`  - ${b.target} -> [${b.violations.join(', ')}]`);
-    }
-  }
-  if (session.skipped.length > 0) {
-    lines.push('', 'Skipped / Kept:');
-    for (const s of session.skipped) {
-      lines.push(`  - ${s.target} — ${s.reason}`);
-    }
-  }
 
-  lines.push('', 'Undo all:', `  ${undoCommands[0]}`, `  ${undoCommands[1]}`);
-  if (historyPath) {
-    lines.push('', `Logged to: ${historyPath} (run \`node provedead.mjs board\` to view dashboard)`);
-  }
-  console.log(lines.join('\n'));
-  if (flags.close) {
-    removeSession(repoRoot);
-  }
+    const lines = [
+      `PROVEDEAD RECEIPT (branch: ${session.cutBranch})`,
+      '────────────────────────────────────────────────────────────',
+      `Base:      ${session.baseBranch ?? '(detached)'} @ ${session.baseSha.slice(0, 8)}`,
+      `Head:      ${session.cutBranch} @ ${session.lastSha.slice(0, 8)} (${session.cuts.length} atomic commit(s))`,
+      `Diff:      +${totalLoc.added} / -${totalLoc.deleted} lines (net ${totalLoc.net}) across ${totalLoc.filesChanged} file(s)`,
+      `Verify:    ${session.verifyCmd} (PASS on every committed cut)`,
+      ...(session.cleanDirs?.length ? [`Cleaned:   ${session.cleanDirs.join(', ')} before every verify`] : []),
+      `Reverted:  ${session.reverted.length} cut(s) failed verification`,
+      `Blocked:   ${session.blocked.length} cut(s) touched protected paths`,
+      `Skipped:   ${session.skipped.length} candidate(s) kept intentionally`
+    ];
+
+    if (session.cuts.length > 0) {
+      lines.push('', 'Committed Cuts:');
+      for (const c of session.cuts) {
+        lines.push(`  - [${c.sha.slice(0, 7)}] ${c.target} (+${c.loc.added}/-${c.loc.deleted}) — ${c.reason}`);
+      }
+    }
+    if (session.reverted.length > 0) {
+      lines.push('', 'Auto-Reverted:');
+      for (const r of session.reverted) {
+        lines.push(`  - ${r.target} (exit ${r.exitCode}${r.timedOut ? ', timeout' : ''})`);
+      }
+    }
+    if (session.blocked.length > 0) {
+      lines.push('', 'Blocked (Protected Paths):');
+      for (const b of session.blocked) {
+        lines.push(`  - ${b.target} -> [${b.violations.join(', ')}]`);
+      }
+    }
+    if (session.skipped.length > 0) {
+      lines.push('', 'Skipped / Kept:');
+      for (const s of session.skipped) {
+        lines.push(`  - ${s.target} — ${s.reason}`);
+      }
+    }
+
+    lines.push('', 'Undo all:', `  ${undoCommands[0]}`, `  ${undoCommands[1]}`);
+    if (historyPath) {
+      lines.push('', `Logged to: ${historyPath} (run \`node provedead.mjs board\` to view 0V Audit Bench)`);
+    }
+    console.log(lines.join('\n'));
+    if (flags.close) removeSession(repoRoot);
+  });
 }
 
 function cmdBoard(restArgs) {
@@ -1126,43 +1505,48 @@ function cmdBoard(restArgs) {
 
 function cmdAbort() {
   const repoRoot = getRepoRoot();
-  const session = loadSession(repoRoot);
-  const currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
-  const baseTarget = session.baseDetached ? session.baseSha : session.baseBranch;
-  const warnings = [];
+  withRepoLock(repoRoot, () => {
+    const session = loadSession(repoRoot);
+    const currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+    const baseTarget = session.baseDetached ? session.baseSha : session.baseBranch;
+    const warnings = [];
+    let backup = { backupDir: null, backedUp: [] };
 
-  if (currentBranch === session.cutBranch) {
-    hardRevertTo(repoRoot, session.lastSha);
-    git(['checkout', baseTarget], repoRoot);
-  } else {
-    warnings.push(
-      `Session was stale (current branch "${currentBranch}", expected "${session.cutBranch}"). Did not discard uncommitted edits on "${currentBranch}".`
-    );
-  }
-
-  let deletedBranch = null;
-  if (gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${session.cutBranch}`], repoRoot)) {
-    if (git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot) !== session.cutBranch) {
-      git(['branch', '-D', session.cutBranch], repoRoot);
-      deletedBranch = session.cutBranch;
+    if (currentBranch === session.cutBranch) {
+      backup = safeRevertTo(repoRoot, session.lastSha);
+      git(['checkout', baseTarget], repoRoot);
+    } else {
+      warnings.push(
+        `Session was stale (current branch "${currentBranch}", expected "${session.cutBranch}"). Did not discard uncommitted edits on "${currentBranch}".`
+      );
     }
-  } else {
-    warnings.push(`Branch "${session.cutBranch}" was already deleted.`);
-  }
 
-  removeSession(repoRoot);
-  console.log(
-    JSON.stringify(
-      {
-        status: 'aborted',
-        restored: currentBranch === session.cutBranch ? baseTarget : currentBranch,
-        deletedBranch,
-        warnings
-      },
-      null,
-      2
-    )
-  );
+    let deletedBranch = null;
+    if (gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${session.cutBranch}`], repoRoot)) {
+      if (git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot) !== session.cutBranch) {
+        git(['branch', '-D', session.cutBranch], repoRoot);
+        deletedBranch = session.cutBranch;
+      }
+    } else {
+      warnings.push(`Branch "${session.cutBranch}" was already deleted.`);
+    }
+
+    removeSession(repoRoot);
+    console.log(
+      JSON.stringify(
+        {
+          status: 'aborted',
+          restored: currentBranch === session.cutBranch ? baseTarget : currentBranch,
+          deletedBranch,
+          backupDir: backup.backupDir,
+          backedUpUntracked: backup.backedUp,
+          warnings
+        },
+        null,
+        2
+      )
+    );
+  });
 }
 
 const argv = process.argv.slice(2);

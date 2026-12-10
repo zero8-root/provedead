@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="version" src="https://img.shields.io/badge/version-0.2.0-0f172a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.0-0f172a">
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155">
@@ -29,7 +29,7 @@
 npx skills add zero8-root/provedead
 ```
 
-Then just invoke a skill inside your repo—**no flags required** (`provedead` auto-detects your verify command and build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
+Then just invoke a skill inside your repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
 
 | Skill | What It Does | Claude Code / Antigravity / Cursor | OpenAI Codex |
 | :--- | :--- | :---: | :---: |
@@ -72,9 +72,9 @@ Measured on our neutral 22-file TypeScript fixture ([benchmarks/README.md](./ben
 ## How It Works
 
 ```text
-1. scan         Run local knip/eslint → separate [DEAD?] from [TRAP?] (dynamic import, Worker, exports, arity)
-2. init         Auto-detect verify/clean → clean-tree gate → isolated branch → passing baseline check
-3. commit-cut   1 cut → protected-path lock → wipe stale dist/ → verify → atomic commit (or hard-revert)
+1. scan         Run local analyzers (JS/TS, Python, Go, Rust) → separate [DEAD?] from [TRAP?]
+2. init         Auto-detect PM/verify/clean → repo lock → clean-tree gate → isolated branch → baseline check
+3. commit-cut   1 cut → protected-path lock → symlink-safe clean → verify (with timeout) → atomic commit or backup rollback
 4. receipt      Real git stats + skipped false positives + cross-shell 2-line undo + log to local board
 ```
 
@@ -128,14 +128,52 @@ Skipped / Kept:
 
 ---
 
-## What's Mechanically Locked
+## Team CI (Reusable GitHub Action)
+
+Run `provedead` read-only dead-code and runtime-trap screening on every Pull Request—uploads JSON & Markdown reports as workflow artifacts and maintains one idempotent PR comment:
+
+```yaml
+name: Dead Code Scan
+on: [pull_request]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  provedead-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
+      - uses: zero8-root/provedead@v0.3.0
+        with:
+          post-pr-comment: 'true'
+          upload-artifact: 'true'
+          fail-on-dead: 'false' # set 'true' to gate PRs on dead-file candidates
+```
+
+Works across **JS/TS** (`knip`, `eslint`), **Python** (`ruff`, `vulture`), **Go** (`go vet`, `deadcode`), and **Rust** (`cargo check`) using whatever analyzers are installed in CI—zero unpinned downloads, zero file mutations.
+
+---
+
+## What's Mechanically Locked & Hardened
 
 Any cut touching these paths is **blocked and reverted automatically** (exit code `2`):
 
-- **Tests & snapshots:** `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*.snap`, `test_*.py`, `*_test.go`, `conftest.py`
-- **Manifests & lockfiles:** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `pyproject.toml`, `go.mod`, `Cargo.toml`
+- **Tests & snapshots:** `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*.snap`, `test_*.py`, `*_test.py`, `*_test.go`, `conftest.py`
+- **Manifests & lockfiles:** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`, `pyproject.toml`, `go.mod`, `Cargo.toml`
 - **Build, lint & framework configs:** `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs
 - **CI, infra, secrets & migrations:** `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/`
+
+**Runtime safety hardening (`v0.3.0`):**
+
+- **Zero-loss backup rollback:** On failed verify or timeout, tracked files revert via `git reset --hard`, while any untracked files are moved safely into `.git/provedead-backups/<timestamp>/` instead of being permanently deleted.
+- **Symlink-hardened `--clean`:** Walks every path segment with `lstatSync` + `realpathSync` (at `init` and again before each clean), rejecting any symlink component, outside-repo escape, or git-tracked directory.
+- **Timeout & concurrent lock:** Configurable `--timeout <sec>` (default `300s`) catches hung test commands cleanly, and `.git/provedead.lock` prevents overlapping sessions from corrupting git state.
 
 <details>
 <summary><strong>Optional: Advanced CLI flags &amp; <code>.provedead.json</code> config</strong></summary>
@@ -145,7 +183,7 @@ Most users never need CLI flags—`provedead` reads `.provedead.json` or auto-de
 | Command | Optional Flags |
 | :--- | :--- |
 | `node provedead.mjs scan` | `--json` |
-| `node provedead.mjs init` | `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--allow-detached` |
+| `node provedead.mjs init` | `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--timeout <sec>`, `--allow-detached` |
 | `node provedead.mjs commit-cut` | `--reason "<evidence>"` (required), `--target "<name>"` |
 | `node provedead.mjs skip` | `--target "<name>"`, `--reason "<why live>"` |
 | `node provedead.mjs receipt` | `--json`, `--close`, `--no-history` |
@@ -156,9 +194,10 @@ Or save repo defaults once in `.provedead.json`:
 
 ```json
 {
-  "verify": "npm run build && npm test",
+  "verify": "pnpm run build && pnpm test",
   "clean": ["dist"],
-  "protect": ["src/billing"]
+  "protect": ["src/billing"],
+  "timeoutSec": 300
 }
 ```
 
@@ -169,9 +208,10 @@ Or save repo defaults once in `.provedead.json`:
 ## Limitations
 
 - **Tests passing ≠ production safety.** External webhooks, DB/CMS string dispatch, or reflection outside local tests cannot be caught by local verification.
+- **Never run on untrusted repositories.** `init` and `commit-cut` execute the repo's verification command in a shell; inspect the detected command via `scan` first and only run `provedead` on codebases you trust.
 - **Guardrail, not a sandbox.** Built to catch honest mistakes and agent workflow drift, not malicious shell scripts.
 - **No auto-removal of dependencies or comments.** Unused deps are advisory only (no lockfile churn); comments are never auto-deleted.
-- **`--clean` only wipes untracked directories.** Any directory containing git-tracked files is refused automatically.
+- **`--clean` only wipes untracked, non-symlink directories.** Any directory containing git-tracked files or symlink components is refused automatically.
 
 ---
 
@@ -181,7 +221,7 @@ Or save repo defaults once in `.provedead.json`:
 npm test
 ```
 
-Runs 12 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect, `.provedead.json` lock, `scan` trap pre-screening, stale `dist/` cleanup, `git add`/`git rm` rollback, git worktrees, multi-language protected paths, rogue commits, `board` HTML generation, and exact undo.
+Runs 18 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), multi-language `scan` (JS/TS, Python, Go, Rust), `.provedead.json` lock, symlink escape protection, non-destructive untracked-file backup on rollback, verification timeout, concurrent repo lock, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 

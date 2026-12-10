@@ -20,12 +20,12 @@ description: >-
 
 ## Hard Rules
 
-1. **Scan first, cut second.** On a default `provedead` request, inspect and present a table of candidates before editing any file. Confirm the `--verify` command with the user before running tests (never blindly execute unknown test scripts that might touch live databases or external APIs).
+1. **Scan first, cut second—and never run on untrusted repos.** On a default `provedead` request, inspect and present a table of candidates before editing any file. Always display and confirm the detected verification command with the user before running `init` (verification executes project scripts in a shell and could touch databases/APIs on untrusted repos).
 2. **Never bypass the harness.** Do not edit on the user's base branch, do not run `git commit` directly during a session, and never pass trivial verify commands (`true`, `echo`).
 3. **Never run unpinned package downloads.** Only invoke locally installed tools (`./node_modules/.bin/knip`, `npm run lint`, `npm run typecheck`). Do not run unpinned `npx <tool>`.
 4. **Never auto-delete comments or dependencies.** Comments can carry compiler/bundler/legal meaning (`@ts-expect-error`, `eslint-disable`, `webpackChunkName`, JSDoc types, license headers). Unused dependencies change lockfiles and require reinstalls on revert—report them as advisory only.
 5. **Never touch protected paths.** Tests, snapshots, manifests/lockfiles, build/lint/framework configs, CI workflows, Dockerfiles, `.env*`, and `migrations/` are locked by `provedead.mjs` (plus any custom `--protect` paths). Never weaken a test or config to make a deletion pass.
-6. **Clean build artifacts before verifying.** Pass `--clean dist` (or your repo's untracked build dir such as `build`, `.next`, `out`) to `init` whenever the project builds to an output folder so stale compiled artifacts cannot mask deleted sources. (`provedead.mjs` refuses to clean any directory containing git-tracked files.)
+6. **Clean build artifacts safely before verifying.** Pass `--clean dist` (or rely on auto-detected `tsconfig.json` `outDir`) so stale compiled artifacts cannot mask deleted sources. (`provedead.mjs` walks every path segment with `lstatSync`/`realpathSync` and refuses symlinks or git-tracked directories.)
 
 ---
 
@@ -33,11 +33,10 @@ description: >-
 
 ### Step 1 — Read-Only Scan & Triage
 
-1. Run the built-in read-only scanner first (uses local binaries only, detects `verify`/`clean` from `.provedead.json` or `package.json`/`tsconfig.json`, and pre-screens runtime traps):
+1. Run the built-in read-only scanner first (uses local binaries only across JS/TS `knip`/`eslint`, Python `ruff`/`vulture`, Go `go vet`/`deadcode`, and Rust `cargo check`; auto-detects `npm`/`pnpm`/`yarn`/`bun`, `verify`, and `clean`; and pre-screens runtime traps):
    ```bash
    node <path-to-this-skill>/scripts/provedead.mjs scan
    ```
-   *(For Python/Go/Rust repos without local JS analyzers, run local `ruff`/`vulture`, `go vet`/`deadcode`, or `cargo check` instead.)*
 2. Before marking any finding as **Safe to Cut**, verify all four checks (load [references/never-touch.md](./references/never-touch.md), [references/lang-js-ts.md](./references/lang-js-ts.md), or [references/lang-python-go-rust.md](./references/lang-python-go-rust.md) as needed):
    - **Reachability:** Unreachable from every entrypoint (`main`, `exports`, `bin`, framework conventions, scripts). Isolated mutual cycles (`A <-> B`) with no live entry are dead.
    - **Dynamic & indirect references:** Not loaded via template `import(\`...\`)`, `new Worker(new URL(...))`, `import.meta.glob`, `require.context`, JSON/YAML config strings, or bracket property lookup (`registry[key]`).
@@ -55,7 +54,7 @@ Run from anywhere inside the repository (no flags required when `.provedead.json
 node <path-to-this-skill>/scripts/provedead.mjs init
 ```
 
-*(Optional overrides if needed: `--verify "<cmd>"`, `--clean "<untracked-build-dir>"`, `--protect "<extra-path>"`.)*
+*(Optional overrides if needed: `--verify "<cmd>"`, `--clean "<untracked-build-dir>"`, `--protect "<extra-path>"`, `--timeout <sec>`.)*
 
 - Refuses dirty working trees and failing baselines automatically.
 - Records exact `BASE_BRANCH` / `BASE_SHA` and checks out `provedead/cut-<timestamp>`.
@@ -74,7 +73,7 @@ For **each** single logical target (one dead file, one dead cycle pair, or one f
 3. Handle the exit code strictly:
    - **`0` (committed):** Cut passed verification and was committed atomically. Move to the next target.
    - **`2` (blocked):** A protected path was touched and reverted. Do not retry by altering tests/configs; move on.
-   - **`3` (reverted):** Verification failed and the harness reverted all changes (`git reset --hard && git clean -fd`). Do not hack unrelated code to force a deletion; move on.
+   - **`3` (reverted):** Verification failed or timed out; the harness reverted tracked files via `git reset --hard` and backed up any untracked files to `.git/provedead-backups/<timestamp>/`. Do not hack unrelated code to force a deletion; move on.
 4. For analyzer false positives you intentionally preserved, log them for the receipt:
    ```bash
    node <path-to-this-skill>/scripts/provedead.mjs skip \

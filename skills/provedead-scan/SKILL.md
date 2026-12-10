@@ -27,10 +27,8 @@ Strictly read-only dead-code triage. Do **not** edit, delete, stage, commit, or 
 
 1. **Inspect project metadata:** Check `package.json` (`main`, `exports`, `bin`, `scripts`), `tsconfig.json` (`declaration`), or equivalent (`pyproject.toml`, `go.mod`, `Cargo.toml`).
 2. **Run local read-only analyzers:**
-   - JS/TS: run `node ../provedead/scripts/provedead.mjs scan` (uses local `knip`/`eslint` + trap pre-screening and never modifies files) plus `npm run typecheck` if configured.
-   - Python: `ruff check`, `vulture` (if installed).
-   - Go: `go vet ./...`, `deadcode ./...` (if installed).
-   - Rust: `cargo check --all-targets`.
+   - Run `node ../provedead/scripts/provedead.mjs scan` first — it auto-detects the ecosystem (`js-ts`, `python`, `go`, `rust`) and package manager (`npm`/`pnpm`/`yarn`/`bun`), invokes locally installed analyzers (`knip`/`eslint`, `ruff`/`vulture`, `go vet`/`deadcode`, or `cargo check`), pre-screens runtime traps, and never modifies files.
+   - Supplement with local typecheck (`npm run typecheck`, `mypy`, `cargo clippy`) when configured.
 3. **Triage every candidate against runtime blind spots:**
    - Check reachability from all entrypoints (isolated mutual cycles `A <-> B` with no live entry are dead).
    - Check dynamic `import(\`...\`)`, `new Worker(new URL(...))`, `import.meta.glob`, `require.context`, JSON/YAML config dispatch, and bracket lookups (`registry[key]`).

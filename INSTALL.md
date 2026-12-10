@@ -54,13 +54,13 @@ Copy those folders into `.cursor/skills/` or `.agents/skills/`, or reference `AG
 
 ## 3. Standalone Harness Usage (Zero Flags Needed)
 
-You can run the deterministic harness directly from any repository without an AI agent. `init` automatically reads `.provedead.json` or detects your verify command and untracked build folder (`tsconfig.json` `outDir`):
+You can run the deterministic harness directly from any repository without an AI agent. `init` automatically reads `.provedead.json` or detects your package manager (`npm`/`pnpm`/`yarn`/`bun`), verify command, and untracked build folder (`tsconfig.json` `outDir`):
 
 ```bash
-# 1. Read-only scan + trap pre-screen
+# 1. Read-only scan + trap pre-screen (JS/TS, Python, Go, Rust)
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs scan
 
-# 2. Start isolated session on a clean repo (auto-detects verify & clean dir)
+# 2. Start isolated session on a clean repo (auto-detects PM, verify & clean dir)
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs init
 
 # 3. Delete or edit one dead-code target, then verify & commit atomically
@@ -71,8 +71,22 @@ node /path/to/provedead/skills/provedead/scripts/provedead.mjs commit-cut \
 # 4. Print receipt from real git stats, close session, and log to ~/.provedead/history.jsonl
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs receipt --close
 
-# 5. Open your local dark-mode dashboard
+# 5. Open your local 0V Audit Bench UI
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs board
 ```
 
-Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"` (or save them once in `.provedead.json`).
+Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--timeout <sec>` (or save them once in `.provedead.json`).
+
+> **Security note:** `init` and `commit-cut` run the detected verification command in a shell. Inspect the command via `scan` first and never run `provedead` on untrusted repositories.
+
+## 4. Team CI (GitHub Action)
+
+Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
+
+```yaml
+- uses: zero8-root/provedead@v0.3.0
+  with:
+    post-pr-comment: 'true'
+    upload-artifact: 'true'
+    fail-on-dead: 'false'
+```

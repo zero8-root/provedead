@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renderMarkdownReport } from '../skills/provedead/scripts/ci-report.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(__dirname, '../skills/provedead/scripts/provedead.mjs');
@@ -12,6 +13,14 @@ const fixtureDir = resolve(__dirname, '../benchmarks/fixture');
 
 function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function safeRm(target) {
+  try {
+    rmSync(target, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 });
+  } catch {
+    // Ignore transient Windows handle lock on temp dir cleanup
+  }
 }
 
 function runProvedead(args, cwd, extraEnv = {}) {
@@ -62,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.2.0');
+    assert.equal(ver.stdout, 'provedead 0.3.0');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -164,6 +173,14 @@ test('reverts cleanly after git add, git rm, and running from a subdirectory', (
     assert.match(readFileSync(join(dir, 'src/live.mjs'), 'utf8'), /a \+ b/);
     assert.equal(existsSync(join(dir, 'src/temp-junk.mjs')), false);
     assert.equal(git(['status', '--porcelain'], dir), '');
+    // Verify untracked file was backed up safely instead of silently destroyed!
+    const rev2Json = JSON.parse(rev2.stdout);
+    assert.ok(rev2Json.backupDir, 'Expected backupDir for untracked files');
+    assert.deepEqual(rev2Json.backedUpUntracked, ['src/temp-junk.mjs']);
+    assert.equal(
+      readFileSync(join(rev2Json.backupDir, 'src/temp-junk.mjs'), 'utf8'),
+      'export const junk = 1;\n'
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -398,4 +415,162 @@ test('atomic commit, worktree support, history logging, board HTML generation, a
     rmSync(histDir, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('refuses --clean symlink escape pointing outside the repository (critical)', () => {
+  const { dir } = makeTempRepo();
+  const outsideDir = mkdtempSync(join(tmpdir(), 'provedead-outside-'));
+  const secretFile = join(outsideDir, 'keep-me.txt');
+  writeFileSync(secretFile, 'important outside data\n');
+
+  try {
+    writeFileSync(join(dir, '.gitignore'), 'dist/\nescape-link/\n');
+    git(['add', '.gitignore'], dir);
+    git(['commit', '-m', 'ignore link'], dir);
+
+    const linkPath = join(dir, 'escape-link');
+    let symlinkCreated = false;
+    try {
+      symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkCreated = true;
+    } catch {
+      // Some restricted Windows sandboxes block symlinks/junctions; test passes gracefully if OS blocks creation
+    }
+
+    if (symlinkCreated) {
+      const direct = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', 'escape-link'], dir);
+      assert.notEqual(direct.status, 0, 'Symlink --clean target must be refused');
+      assert.match(direct.stderr, /symlink/i);
+
+      const nested = runProvedead(
+        ['init', '--verify', 'node tests/app.test.mjs', '--clean', 'escape-link/sub'],
+        dir
+      );
+      assert.notEqual(nested.status, 0, 'Nested path through symlink must be refused');
+      assert.match(nested.stderr, /symlink/i);
+
+      // Mid-session symlink swap: init succeeds with normal dist/, then dist is replaced with symlink before commit-cut
+      const initOk = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', 'dist'], dir);
+      assert.equal(initOk.status, 0, initOk.stderr);
+      symlinkSync(outsideDir, join(dir, 'dist'), process.platform === 'win32' ? 'junction' : 'dir');
+      rmSync(join(dir, 'src/dead.mjs'));
+      const cutSwap = runProvedead(['commit-cut', '--reason', 'mid-session symlink test'], dir);
+      assert.notEqual(cutSwap.status, 0, 'Mid-session symlink swap in --clean dir must be refused');
+      assert.match(cutSwap.stderr, /symlink/i);
+      assert.equal(readFileSync(secretFile, 'utf8'), 'important outside data\n');
+    }
+  } finally {
+    safeRm(dir);
+    safeRm(outsideDir);
+  }
+});
+
+test('handles verification command timeout cleanly and reverts safely', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, 'tests/slow-on-flag.mjs'),
+      "import { existsSync } from 'node:fs';\nif (existsSync('src/trigger-timeout.txt')) { setTimeout(() => {}, 2_000); } else { process.exit(0); }\n"
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add timeout test script'], dir);
+
+    const init = runProvedead(
+      ['init', '--verify', 'node tests/slow-on-flag.mjs', '--timeout', '1'],
+      dir
+    );
+    assert.equal(init.status, 0, init.stderr);
+
+    writeFileSync(join(dir, 'src/trigger-timeout.txt'), 'slow\n');
+    const rev = runProvedead(['commit-cut', '--reason', 'triggers timeout'], dir);
+    assert.equal(rev.status, 3);
+    const parsed = JSON.parse(rev.stdout);
+    assert.equal(parsed.timedOut, true);
+    assert.equal(parsed.exitCode, 124);
+    assert.equal(git(['status', '--porcelain'], dir), '');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('refuses concurrent provedead operation when lockfile is held', () => {
+  const { dir } = makeTempRepo();
+  try {
+    const lockPath = join(dir, '.git', 'provedead.lock');
+    writeFileSync(lockPath, JSON.stringify({ pid: 99999 }));
+    const res = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /holds the lock/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('auto-detects pnpm, yarn, and bun package managers from lockfiles', () => {
+  const cases = [
+    ['pnpm-lock.yaml', 'pnpm', /pnpm/],
+    ['yarn.lock', 'yarn', /yarn/],
+    ['bun.lock', 'bun', /bun/]
+  ];
+  for (const [lockfile, expectedPm, expectedCmdRe] of cases) {
+    const { dir } = makeTempRepo();
+    try {
+      writeFileSync(join(dir, lockfile), '# lock\n');
+      git(['add', lockfile], dir);
+      git(['commit', '-m', `add ${lockfile}`], dir);
+      const scan = runProvedead(['scan', '--json'], dir);
+      assert.equal(scan.status, 0, scan.stderr);
+      const json = JSON.parse(scan.stdout);
+      assert.equal(json.packageManager, expectedPm);
+      assert.match(json.detected.verify, expectedCmdRe);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('multi-language scan detects python, go, and rust ecosystems safely', () => {
+  const langs = [
+    ['pyproject.toml', '[project]\nname="app"\n', 'python', 'pytest'],
+    ['go.mod', 'module example.com/app\ngo 1.22\n', 'go', 'go test ./...'],
+    ['Cargo.toml', '[package]\nname="app"\nversion="0.1.0"\n', 'rust', 'cargo test']
+  ];
+  for (const [manifest, body, expectedEco, expectedVerify] of langs) {
+    const dir = mkdtempSync(join(tmpdir(), `provedead-${expectedEco}-`));
+    try {
+      git(['init', '-b', 'main'], dir);
+      git(['config', 'user.email', 'test@provedead.local'], dir);
+      git(['config', 'user.name', 'Test'], dir);
+      writeFileSync(join(dir, manifest), body);
+      git(['add', '-A'], dir);
+      git(['commit', '-m', 'init'], dir);
+
+      const scan = runProvedead(['scan', '--json'], dir);
+      assert.equal(scan.status, 0, scan.stderr);
+      const json = JSON.parse(scan.stdout);
+      assert.equal(json.ecosystem, expectedEco);
+      assert.equal(json.detected.verify, expectedVerify);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('ci-report formats provedead scan JSON into idempotent PR markdown', () => {
+  const md = renderMarkdownReport({
+    ecosystem: 'js-ts',
+    packageManager: 'pnpm',
+    summary: { candidateDeadFiles: 1, likelyTrapFiles: 1, exportCandidates: 1, lintFindings: 1 },
+    fileCandidates: [
+      { file: 'src/utils/date-format.ts', classification: 'candidate-dead', hints: [] },
+      { file: 'src/plugins/audit.ts', classification: 'likely-trap', hints: ['Dynamic import'] }
+    ],
+    exportCandidates: [{ file: 'src/strings.ts', line: 5, name: 'toUrlSlug', hints: [] }],
+    lintFindings: [{ file: 'src/err.ts', line: 7, rule: 'no-unused-vars', message: 'next unused', hints: ['Check arity'] }]
+  });
+  assert.match(md, /<!-- provedead-pr-scan -->/);
+  assert.match(md, /js-ts\/pnpm/);
+  assert.match(md, /src\/utils\/date-format\.ts/);
+  assert.match(md, /src\/plugins\/audit\.ts/);
+  assert.match(md, /Check arity/);
 });
