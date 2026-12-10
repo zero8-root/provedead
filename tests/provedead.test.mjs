@@ -371,14 +371,13 @@ test('atomic commit, worktree support, history logging, board HTML generation, a
     assert.equal(rcptJson.historyPath, historyPath);
     assert.equal(existsSync(historyPath), true);
 
-    // Generate local board HTML from real recorded history (non-demo!)
+    // Generate local 0V Audit Bench HTML from real recorded history
     const brd = runProvedead(['board', '--out', boardOut, '--no-open'], wtDir, env);
     assert.equal(brd.status, 0, brd.stderr);
     const brdJson = JSON.parse(brd.stdout);
-    assert.equal(brdJson.demoMode, false);
     assert.equal(brdJson.sessionsLoaded, 1);
     const html = readFileSync(boardOut, 'utf8');
-    assert.match(html, /provedead board/);
+    assert.match(html, /0V AUDIT BENCH/);
     assert.match(html, /src\/dead\.mjs/);
 
     // Execute both printed undo commands sequentially

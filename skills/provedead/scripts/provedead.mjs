@@ -90,8 +90,8 @@ Commands (no flags required when auto-detectable or configured via .provedead.js
               Print receipt computed directly from git stats and session logs.
               --close clears session metadata and appends summary to ~/.provedead/history.jsonl.
 
-  board       [--demo] [--out "<file.html>"] [--no-open]
-              Generate a local dark-mode dashboard (with Share card) from ~/.provedead/history.jsonl.
+  board       [--input "<file.jsonl>"] [--out "<file.html>"] [--no-open]
+              Generate the local 0V Audit Bench UI (with PNG Export Card) from real history logs.
 
   abort       Revert uncommitted changes, return to base branch, delete cut branch, clear session.
 

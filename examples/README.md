@@ -74,8 +74,8 @@ Undo all:
 
 ---
 
-## 4. Local Board (`provedead board`)
+## 4. Local 0V Audit Bench (`provedead board`)
 
-Run `npm run board:demo` (or `node skills/provedead/scripts/provedead.mjs board`) to inspect cleanup history across projects locally and export a 1200×630 PNG Share Card:
+Run `npm run board:sample` (or `node skills/provedead/scripts/provedead.mjs board`) to inspect real atomic commits, spared live traps, and rollback commands locally:
 
-![provedead board preview](../assets/board-preview.png)
+![provedead 0V Audit Bench](../assets/board-preview.png)

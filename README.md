@@ -41,16 +41,16 @@ Then just invoke a skill inside your repo—**no flags required** (`provedead` a
 
 ---
 
-## Local Board (`provedead board`)
+## Local 0V Audit Bench (`provedead board`)
 
-Every completed session (`receipt --close`) logs a 1-line summary locally to `~/.provedead/history.jsonl` (100% local, zero cloud, zero dependencies). Run `provedead.mjs board` anytime to inspect cleanup history across projects or export a 1200×630 PNG **Share card**:
+Every completed session (`receipt --close`) logs a 1-line record locally to `~/.provedead/history.jsonl` (100% local, zero cloud, zero dependencies). Run `provedead.mjs board` anytime to audit every atomic cut commit, inspect spared live traps, copy the 2-line rollback, or export a PNG summary card:
 
 <p align="center">
-  <img alt="provedead local board preview" src="./assets/board-preview.png" width="100%">
+  <img alt="provedead 0V Audit Bench from real E2E run" src="./assets/board-preview.png" width="100%">
 </p>
 
 <p align="center">
-  <sub>Demo preview (run <code>npm run board:demo</code> to try it locally; switches automatically to your real sessions once recorded).</sub>
+  <sub>100% real output rendered from our verified E2E run on <code>benchmarks/fixture</code> (no fake demo data — inspect locally with <code>npm run board:sample</code>).</sub>
 </p>
 
 ---
@@ -149,7 +149,7 @@ Most users never need CLI flags—`provedead` reads `.provedead.json` or auto-de
 | `node provedead.mjs commit-cut` | `--reason "<evidence>"` (required), `--target "<name>"` |
 | `node provedead.mjs skip` | `--target "<name>"`, `--reason "<why live>"` |
 | `node provedead.mjs receipt` | `--json`, `--close`, `--no-history` |
-| `node provedead.mjs board` | `--demo`, `--out "<file.html>"`, `--no-open` |
+| `node provedead.mjs board` | `--input "<file.jsonl>"`, `--out "<file.html>"`, `--no-open` |
 | `node provedead.mjs abort` | *(restores base branch &amp; cleans stale sessions)* |
 
 Or save repo defaults once in `.provedead.json`:

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * provedead board — Zero-dependency local HTML dashboard generator.
- * Reads ~/.provedead/history.jsonl (or PROVEDEAD_HISTORY_PATH) and writes a
- * self-contained dark-mode board with stacked area charts, hex heatmap,
- * searchable sessions, and a PNG Share Card generator.
+ * provedead board — Zero-dependency local Cut Audit Bench UI.
+ * Reads ~/.provedead/history.jsonl (or PROVEDEAD_HISTORY_PATH / --input <file.jsonl>)
+ * and renders an original 0V Safety Bench view: commit-by-commit cut ledger,
+ * safeguard inspector (spared traps, auto-reverts, blocked paths), and 1-click undo.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,8 @@ function parseFlags(argv) {
   return flags;
 }
 
-function getHistoryPath() {
+function getHistoryPath(flags) {
+  if (flags.input) return resolve(flags.input);
   if (process.env.PROVEDEAD_HISTORY_PATH) return resolve(process.env.PROVEDEAD_HISTORY_PATH);
   return resolve(homedir(), '.provedead', 'history.jsonl');
 }
@@ -49,106 +50,42 @@ function loadHistory(historyPath) {
   return entries;
 }
 
-function makeDemoEntries() {
-  const now = Date.now();
-  const day = 86_400_000;
-  const projects = [
-    { name: 'storefront-web', verify: 'npm run verify' },
-    { name: 'billing-api', verify: 'npm run build && npm test' },
-    { name: 'docs-site', verify: 'npm test' },
-    { name: 'worker-svc', verify: 'go test ./...' },
-    { name: 'acme-svc', verify: 'npm run verify' }
-  ];
-  const samples = [
-    [0, 1, 7, 142, 0, 0, 4, 'Pruned legacy checkout helpers & orphan modal'],
-    [1, 2, 5, 218, 1, 0, 5, 'Removed dead invoice serializers; reverted dynamic webhook handler'],
-    [2, 3, 4, 96, 0, 0, 2, 'Stripped unused MDX components & dead sidebar hooks'],
-    [0, 5, 6, 310, 0, 1, 3, 'Deleted unused A/B experiment branch; blocked test config edit'],
-    [3, 6, 3, 184, 0, 0, 2, 'Pruned unreachable Go queue worker adapters'],
-    [4, 7, 7, 35, 0, 0, 6, 'Removed dead cycle, unused export, unreachable VAT branch'],
-    [1, 9, 8, 412, 1, 0, 7, 'Cleaned v1 Stripe adapter; auto-reverted legacy refund hook'],
-    [0, 11, 5, 165, 0, 0, 3, 'Removed unused cart formatting utils & dead exports'],
-    [2, 14, 3, 88, 0, 0, 1, 'Cleaned unused Algolia index helpers'],
-    [3, 16, 4, 240, 0, 0, 4, 'Pruned deprecated protobuf bridge helpers'],
-    [1, 19, 6, 295, 0, 0, 5, 'Removed orphaned tax calculator module & mutual cycle'],
-    [0, 22, 9, 520, 1, 0, 6, 'Major post-vibe cleanup across storefront/components'],
-    [4, 25, 4, 112, 0, 0, 3, 'Cleaned dead CLI subcommand & unused locals'],
-    [2, 28, 3, 74, 0, 0, 2, 'Removed stale search fallback helper']
-  ];
-
-  return samples.map(([pIdx, daysAgo, cuts, deleted, rev, blk, skip, summary], idx) => {
-    const ts = new Date(now - daysAgo * day - idx * 3_600_000);
-    const p = projects[pIdx];
-    const stamp = ts.toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const branch = `provedead/cut-${stamp}`;
-    const baseSha = (0x49544400 + idx * 1337).toString(16).padStart(8, 'a');
-    const headSha = (0x803d8100 + idx * 7919).toString(16).padStart(8, 'f');
-    return {
-      version: '0.2.0',
-      demo: true,
-      finishedAt: ts.toISOString(),
-      startedAt: new Date(ts.getTime() - 42_000).toISOString(),
-      project: p.name,
-      repoRoot: `~/code/${p.name}`,
-      baseBranch: 'main',
-      cutBranch: branch,
-      baseSha,
-      headSha,
-      verifyCmd: p.verify,
-      loc: { added: Math.max(0, Math.floor(cuts / 2)), deleted, net: Math.max(0, Math.floor(cuts / 2)) - deleted, filesChanged: cuts + 1 },
-      cutsCount: cuts,
-      revertedCount: rev,
-      blockedCount: blk,
-      skippedCount: skip,
-      cuts: [
-        { sha: headSha, target: summary, reason: 'Evidenced unreachable; verified clean pass', loc: { added: 0, deleted, net: -deleted } }
-      ],
-      reverted: rev ? [{ target: 'dynamic-handler.ts', exitCode: 1 }] : [],
-      blocked: blk ? [{ target: 'tests/checkout.test.ts', violations: ['tests/checkout.test.ts'] }] : [],
-      skipped: [{ target: `${skip} runtime false positive(s)`, reason: 'Dynamic import / public export / arity guard' }],
-      undoCommands: ['git checkout main', `git branch -D ${branch}`]
-    };
-  });
-}
-
-function buildHtml(entries, isDemo, historyPath) {
+function buildHtml(entries, historyPath) {
   const safeJson = JSON.stringify(entries).replace(/</g, '\\u003c');
   const safePath = historyPath.replace(/\\/g, '/').replace(/</g, '&lt;');
 
   return `<!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>provedead board — Local Cleanup Dashboard</title>
+<title>provedead board — 0V Cut Audit Bench</title>
 <style>
   :root {
-    --bg: #08090c;
-    --sidebar: #0b0c10;
-    --card: #111319;
-    --card-hover: #161922;
-    --border: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.14);
-    --text: #f1f5f9;
-    --muted: #8b95a7;
-    --dim: #5c6577;
-    --green: #34d399;
-    --blue: #60a5fa;
-    --amber: #fbbf24;
-    --purple: #c084fc;
-    --pink: #f472b6;
-    --teal: #2dd4bf;
+    --bg: #0c0e12;
+    --surface: #13161d;
+    --surface-2: #191d26;
+    --border: #252b38;
+    --border-hi: #343d4f;
+    --text: #eef2f6;
+    --muted: #93a0b4;
+    --dim: #626e84;
+    --safe: #10b981;
+    --safe-bg: rgba(16, 185, 129, 0.11);
+    --live: #f59e0b;
+    --live-bg: rgba(245, 158, 11, 0.11);
+    --danger: #f43f5e;
+    --danger-bg: rgba(244, 63, 94, 0.11);
   }
   html.light {
-    --bg: #f8fafc;
-    --sidebar: #ffffff;
-    --card: #ffffff;
-    --card-hover: #f1f5f9;
-    --border: rgba(15, 23, 42, 0.09);
-    --border-strong: rgba(15, 23, 42, 0.18);
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --border: #e2e8f0;
+    --border-hi: #cbd5e1;
     --text: #0f172a;
     --muted: #475569;
-    --dim: #94a3b8;
+    --dim: #64748b;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -156,881 +93,641 @@ function buildHtml(entries, isDemo, historyPath) {
     background: var(--bg);
     color: var(--text);
     min-height: 100vh;
-    display: flex;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
   }
-  .mono { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
-
-  /* Sidebar */
-  aside {
-    width: 236px;
-    flex-shrink: 0;
-    background: var(--sidebar);
-    border-right: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    padding: 20px 14px;
-    justify-content: space-between;
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 4px 8px 20px;
-    font-weight: 700;
-    font-size: 16px;
-    letter-spacing: -0.02em;
-  }
-  .section-label {
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: var(--dim);
-    padding: 8px 10px 6px;
-    text-transform: uppercase;
-  }
-  .proj-list { display: flex; flex-direction: column; gap: 2px; }
-  .proj-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 8px 10px;
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 13px;
-    color: var(--muted);
-    border: 1px solid transparent;
-    background: transparent;
-    width: 100%;
-    text-align: left;
-    transition: all 0.14s ease;
-  }
-  .proj-item:hover { background: var(--card-hover); color: var(--text); }
-  .proj-item.active { background: var(--card); color: var(--text); border-color: var(--border-strong); font-weight: 500; }
-  .proj-left { display: flex; align-items: center; gap: 8px; overflow: hidden; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-  .proj-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .proj-count { font-size: 11px; color: var(--dim); }
-  .sidebar-footer {
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11px;
-    color: var(--dim);
-  }
-  .theme-btn {
-    background: var(--card);
-    border: 1px solid var(--border);
-    color: var(--muted);
-    border-radius: 7px;
-    padding: 5px 8px;
-    cursor: pointer;
-    font-size: 12px;
-  }
-  .theme-btn:hover { color: var(--text); border-color: var(--border-strong); }
-
-  /* Main */
-  main {
-    flex: 1;
-    padding: 24px 32px 40px;
-    max-width: 1320px;
-    width: 100%;
+  .wrap {
+    max-width: 1240px;
     margin: 0 auto;
+    padding: 22px 26px 40px;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
   }
-  header {
+
+  /* Top Instrument Bar */
+  .topbar {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 16px;
+    padding: 12px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
     flex-wrap: wrap;
   }
-  .crumb { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-  h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.025em; display: flex; align-items: center; gap: 10px; }
-  .demo-pill {
-    font-size: 10px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    padding: 3px 8px;
-    border-radius: 99px;
-    background: rgba(251, 191, 36, 0.14);
-    color: var(--amber);
-    border: 1px solid rgba(251, 191, 36, 0.3);
-  }
-  .sub { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
-  .header-actions { display: flex; align-items: center; gap: 8px; }
-  .seg {
-    display: inline-flex;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 2px;
-  }
-  .seg button {
-    background: transparent;
-    border: none;
-    color: var(--muted);
-    font-size: 12px;
-    padding: 5px 10px;
-    border-radius: 6px;
-    cursor: pointer;
-    font-weight: 500;
-  }
-  .seg button.active { background: rgba(255,255,255,0.09); color: var(--text); }
-  html.light .seg button.active { background: rgba(15,23,42,0.08); }
-  .share-btn {
-    background: var(--card);
-    border: 1px solid var(--border-strong);
-    color: var(--text);
-    font-size: 12px;
-    font-weight: 500;
-    padding: 7px 13px;
-    border-radius: 8px;
-    cursor: pointer;
-  }
-  .share-btn:hover { background: var(--card-hover); }
-
-  /* KPI Grid */
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px;
-  }
-  .kpi-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 16px 18px 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    min-height: 132px;
-  }
-  .kpi-head { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
-  .kpi-val { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; margin-top: 6px; }
-  .kpi-sub { font-size: 11px; color: var(--dim); margin-top: 2px; }
-  .spark { width: calc(100% + 36px); margin-left: -18px; height: 42px; display: block; margin-top: 8px; }
-
-  /* Chart Card */
-  .panel {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 18px 20px;
-  }
-  .panel-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 14px;
-    flex-wrap: wrap;
-  }
-  .panel-title { font-size: 12.5px; color: var(--muted); }
-  .panel-big { font-size: 24px; font-weight: 700; letter-spacing: -0.025em; margin-top: 2px; }
-  .chart-wrap { position: relative; width: 100%; height: 220px; }
-  .chart-svg { width: 100%; height: 100%; display: block; }
-  .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-  .legend-pill {
+  .brand-row { display: flex; align-items: center; gap: 12px; }
+  .brand-name { font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .meter-pill {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11.5px;
-    padding: 4px 10px;
-    border-radius: 99px;
-    background: rgba(255,255,255,0.03);
-    border: 1px solid var(--border);
-    color: var(--muted);
-    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--safe-bg);
+    color: var(--safe);
+    border: 1px solid rgba(16, 185, 129, 0.28);
   }
-  .legend-pill.dimmed { opacity: 0.35; }
-
-  /* Bottom Grid */
-  .bottom-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
-    gap: 16px;
-  }
-  .search-input {
-    background: var(--bg);
-    border: 1px solid var(--border);
+  .meter-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--safe); }
+  .top-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  select, .btn {
+    background: var(--surface-2);
     color: var(--text);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 6px 11px;
     font-size: 12px;
-    width: 210px;
-  }
-  .search-input:focus { outline: none; border-color: var(--border-strong); }
-  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th {
-    text-align: left;
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--dim);
-    padding: 8px 6px;
-    border-bottom: 1px solid var(--border);
-  }
-  th.num, td.num { text-align: right; }
-  tbody tr {
-    border-bottom: 1px solid var(--border);
     cursor: pointer;
-    transition: background 0.12s ease;
   }
-  tbody tr:last-child { border-bottom: none; }
-  tbody tr:hover { background: var(--card-hover); }
-  td { padding: 10px 6px; vertical-align: middle; }
-  .sess-title { font-weight: 500; color: var(--text); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sess-meta { font-size: 11px; color: var(--dim); margin-top: 2px; }
-  .pill-pass {
-    display: inline-flex;
+  select:hover, .btn:hover { border-color: var(--border-hi); }
+  .btn-safe {
+    background: var(--safe);
+    color: #042f2e;
+    border-color: var(--safe);
+    font-weight: 600;
+  }
+
+  /* Session Switcher Strip */
+  .strip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .sess-chip {
+    display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .sess-chip.active {
+    border-color: var(--safe);
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  /* Telemetry Strip (Precision Bench Readout) */
+  .telemetry {
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1fr 1fr 1fr;
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .cell {
+    background: var(--surface);
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .cell-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  .cell-val {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    margin-top: 6px;
+  }
+  .cell-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .branch-line {
+    font-size: 12px;
+    margin-top: 8px;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .sha-tag {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* Ratio Bar */
+  .ratio-bar {
+    height: 8px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    overflow: hidden;
+    display: flex;
+    border: 1px solid var(--border);
+  }
+  .seg-cut { background: var(--safe); }
+  .seg-kept { background: var(--live); }
+  .seg-rev { background: var(--danger); }
+  .ratio-legend {
+    display: flex;
+    gap: 16px;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 7px;
+    flex-wrap: wrap;
+  }
+  .ratio-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sq { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+  /* Main 2-Column Audit Bench */
+  .bench-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .panel-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .panel-hdr h2 { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+  .count-badge {
+    font-size: 11px;
     padding: 2px 8px;
     border-radius: 99px;
-    font-size: 11px;
-    font-weight: 500;
-    background: rgba(52, 211, 153, 0.12);
-    color: var(--green);
-    border: 1px solid rgba(52, 211, 153, 0.25);
-  }
-  .pill-guard {
-    display: inline-flex;
-    padding: 2px 7px;
-    border-radius: 99px;
-    font-size: 11px;
-    background: rgba(192, 132, 252, 0.12);
-    color: var(--purple);
+    border: 1px solid var(--border);
+    color: var(--muted);
   }
 
-  /* Activity */
-  .hex-wrap { margin: 8px 0 12px; }
-  .stat-row {
-    display: flex;
-    justify-content: space-between;
-    padding: 9px 0;
-    border-top: 1px solid var(--border);
-    font-size: 12.5px;
-  }
-  .stat-row span:first-child { color: var(--muted); }
-  .stat-row span:last-child { font-weight: 600; }
-  .stat-big-pair {
+  /* Atomic Commit Circuit Timeline */
+  .timeline { padding: 14px 16px; display: flex; flex-direction: column; gap: 0; }
+  .cut-item {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 22px 1fr;
     gap: 12px;
-    margin: 12px 0 8px;
+    padding-bottom: 14px;
+    position: relative;
   }
-  .stat-big-num { font-size: 24px; font-weight: 700; margin-top: 3px; }
-
-  /* Modal */
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.72);
-    display: none;
+  .cut-item:last-child { padding-bottom: 2px; }
+  .rail {
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    z-index: 50;
-    padding: 20px;
   }
-  .modal-backdrop.open { display: flex; }
-  .modal {
-    background: var(--card);
-    border: 1px solid var(--border-strong);
-    border-radius: 14px;
-    max-width: 680px;
-    width: 100%;
-    padding: 20px 22px;
-    max-height: 86vh;
-    overflow-y: auto;
+  .node {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--safe);
+    border: 2px solid var(--bg);
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+    margin-top: 4px;
+    flex-shrink: 0;
   }
-  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-  .close-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  .code-box {
+  .stem {
+    width: 2px;
+    flex: 1;
+    background: var(--border-hi);
+    margin-top: 4px;
+  }
+  .cut-item:last-child .stem { display: none; }
+  .cut-card {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+  .cut-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .cut-target { font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .cut-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+  .delta-del { color: var(--safe); font-weight: 600; }
+  .delta-add { color: var(--muted); }
+  .cut-reason { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.45; }
+  .diff-bar-wrap {
+    margin-top: 7px;
+    height: 4px;
+    background: var(--bg);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+  .diff-bar-fill { height: 100%; background: var(--safe); border-radius: 99px; }
+
+  /* Right Column Safeguards & Undo */
+  .side-stack { display: flex; flex-direction: column; gap: 16px; }
+  .trap-list { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .trap-card {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--live);
+    background: var(--surface-2);
+    border-radius: 8px;
+    padding: 9px 11px;
+  }
+  .trap-card.danger { border-left-color: var(--danger); }
+  .trap-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .trap-name { font-size: 12px; font-weight: 600; color: var(--text); word-break: break-word; }
+  .tag-live {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--live-bg);
+    color: var(--live);
+    flex-shrink: 0;
+  }
+  .tag-danger {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--danger-bg);
+    color: var(--danger);
+    flex-shrink: 0;
+  }
+  .trap-reason { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+
+  .undo-box { padding: 12px 14px; }
+  .undo-pre {
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 10px 12px;
     font-size: 12px;
-    color: var(--green);
-    margin-top: 8px;
+    color: var(--safe);
+    line-height: 1.6;
     white-space: pre-wrap;
   }
-  .share-canvas { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
-  .btn-row { display: flex; gap: 8px; margin-top: 12px; justify-content: flex-end; }
-  .btn-primary {
-    background: var(--green);
-    color: #052e16;
-    border: none;
-    border-radius: 8px;
-    padding: 8px 14px;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
+  .empty-state {
+    background: var(--surface);
+    border: 1px dashed var(--border-hi);
+    border-radius: 12px;
+    padding: 40px 24px;
+    text-align: center;
+  }
+  .empty-state h2 { font-size: 17px; margin-bottom: 8px; }
+  .empty-state p { color: var(--muted); font-size: 13px; max-width: 520px; margin: 0 auto 14px; line-height: 1.5; }
+  .footer-note {
+    font-size: 11px;
+    color: var(--dim);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
-  @media (max-width: 960px) {
-    body { flex-direction: column; }
-    aside { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
-    .kpi-grid { grid-template-columns: repeat(2, 1fr); }
-    .bottom-grid { grid-template-columns: 1fr; }
+  /* Export Card Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.72);
+    display: none; align-items: center; justify-content: center; padding: 20px; z-index: 40;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: var(--surface); border: 1px solid var(--border-hi);
+    border-radius: 12px; max-width: 720px; width: 100%; padding: 18px 20px;
+  }
+  canvas { width: 100%; border-radius: 8px; border: 1px solid var(--border); display: block; margin-top: 12px; }
+
+  @media (max-width: 920px) {
+    .telemetry { grid-template-columns: repeat(2, 1fr); }
+    .bench-grid { grid-template-columns: 1fr; }
   }
 </style>
 </head>
 <body>
-  <aside>
-    <div>
-      <div class="brand">
-        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand-row">
+        <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true">
           <rect width="64" height="64" rx="12" fill="#0d1117"/>
           <path d="M18 52V18" stroke="#f1f5f9" stroke-width="5" stroke-linecap="square"/>
-          <circle cx="18" cy="16" r="7" fill="#34d399"/>
+          <circle cx="18" cy="16" r="7" fill="#10b981"/>
           <path d="M18 40C22 33 26 32 32 32H44" stroke="#f1f5f9" stroke-width="4.5" stroke-linecap="square"/>
           <path d="M49 32H55" stroke="#f1f5f9" stroke-width="4.5" stroke-linecap="square"/>
           <rect x="40" y="10" width="6" height="8" fill="#f1f5f9"/>
-          <rect x="38" y="18" width="10" height="3.5" rx="1.5" fill="#fbbf24"/>
+          <rect x="38" y="18" width="10" height="3.5" rx="1.5" fill="#f59e0b"/>
           <path d="M40 21.5H46L44 26H42L40 21.5Z" fill="#f1f5f9"/>
           <path d="M43 26V30" stroke="#f1f5f9" stroke-width="2"/>
         </svg>
-        <span>provedead</span>
+        <span class="brand-name">provedead</span>
+        <span class="meter-pill mono"><span class="meter-dot"></span>0V AUDIT BENCH</span>
       </div>
-      <div class="section-label">Projects</div>
-      <div id="projectList" class="proj-list"></div>
+      <div class="top-controls">
+        <select id="projFilter" aria-label="Filter by project"></select>
+        <button id="exportBtn" class="btn btn-safe">Export Card</button>
+        <button id="themeBtn" class="btn" title="Toggle light/dark">◐</button>
+      </div>
     </div>
-    <div class="sidebar-footer">
-      <div>
-        <div>Local board</div>
-        <div class="mono" style="font-size:10px;margin-top:2px" title="${safePath}">~/.provedead/history</div>
-      </div>
-      <button id="themeBtn" class="theme-btn" title="Toggle theme">◐</button>
-    </div>
-  </aside>
 
-  <main>
-    <header>
-      <div>
-        <div id="crumb" class="crumb">Board / All projects</div>
-        <h1>
-          <span id="pageTitle">All projects</span>
-          ${isDemo ? '<span class="demo-pill">Demo Preview</span>' : ''}
-        </h1>
-        <div id="subtitle" class="sub"></div>
-      </div>
-      <div class="header-actions">
-        <div id="rangeSeg" class="seg">
-          <button data-days="7">7d</button>
-          <button data-days="30" class="active">30d</button>
-          <button data-days="90">90d</button>
-          <button data-days="0">All</button>
-        </div>
-        <button id="shareBtn" class="share-btn">Share card</button>
-      </div>
-    </header>
+    <div id="content"></div>
 
-    <section class="kpi-grid" id="kpiGrid"></section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <div id="chartLabel" class="panel-title">Lines cut, last 30 days</div>
-          <div id="chartBig" class="panel-big mono">0</div>
-        </div>
-        <div id="metricSeg" class="seg">
-          <button data-metric="lines" class="active">Lines cut</button>
-          <button data-metric="cuts">Atomic cuts</button>
-          <button data-metric="safeguards">Safeguards</button>
-        </div>
-      </div>
-      <div class="chart-wrap">
-        <svg id="areaChart" class="chart-svg" viewBox="0 0 960 220" preserveAspectRatio="none"></svg>
-      </div>
-      <div id="legend" class="legend"></div>
-    </section>
-
-    <section class="bottom-grid">
-      <div class="panel">
-        <div class="panel-head">
-          <div>
-            <span style="font-weight:600;font-size:14px">Sessions</span>
-            <span id="sessCount" class="mono" style="color:var(--dim);font-size:12px;margin-left:6px">0</span>
-          </div>
-          <input id="searchInput" class="search-input" type="search" placeholder="Search sessions or projects...">
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Session</th>
-              <th class="num">Cuts</th>
-              <th class="num">Lines Net</th>
-              <th class="num">Safeguards</th>
-              <th class="num">Verify</th>
-            </tr>
-          </thead>
-          <tbody id="sessBody"></tbody>
-        </table>
-      </div>
-
-      <div class="panel">
-        <div style="font-weight:600;font-size:14px">Activity</div>
-        <div class="sub" style="margin-top:2px">Cleanup intensity per day, last 12 weeks</div>
-        <div class="hex-wrap">
-          <svg id="hexMap" width="100%" viewBox="0 0 340 128"></svg>
-        </div>
-        <div id="activityStats"></div>
-      </div>
-    </section>
-  </main>
-
-  <div id="detailModal" class="modal-backdrop">
-    <div class="modal">
-      <div class="modal-head">
-        <strong id="detailTitle">Session Detail</strong>
-        <button class="close-btn" onclick="closeModal('detailModal')">Close</button>
-      </div>
-      <div id="detailBody"></div>
+    <div class="footer-note mono">
+      <span>Source: ${safePath}</span>
+      <span>100% local · zero cloud · zero dependencies</span>
     </div>
   </div>
 
-  <div id="shareModal" class="modal-backdrop">
+  <div id="cardModal" class="modal-bg">
     <div class="modal">
-      <div class="modal-head">
-        <strong>Share provedead card</strong>
-        <button class="close-btn" onclick="closeModal('shareModal')">Close</button>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Export Audit Card (PNG)</strong>
+        <button class="btn" onclick="document.getElementById('cardModal').classList.remove('open')">Close</button>
       </div>
-      <canvas id="shareCanvas" class="share-canvas" width="1200" height="630"></canvas>
-      <div class="btn-row">
-        <button class="close-btn" id="copyMdBtn">Copy Markdown</button>
-        <button class="btn-primary" id="downloadPngBtn">Download PNG</button>
+      <canvas id="cardCanvas" width="1200" height="630"></canvas>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+        <button id="dlBtn" class="btn btn-safe">Download PNG</button>
       </div>
     </div>
   </div>
 
 <script>
-const RAW_ENTRIES = ${safeJson};
-const IS_DEMO = ${isDemo ? 'true' : 'false'};
-const PALETTE = ['#34d399', '#60a5fa', '#2dd4bf', '#fb923c', '#f472b6', '#c084fc', '#fbbf24'];
+const ENTRIES = ${safeJson}.sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
+const state = { project: 'ALL', selectedIdx: 0 };
 
-const state = {
-  project: 'ALL',
-  days: 30,
-  metric: 'lines',
-  search: '',
-  hiddenProjects: new Set()
-};
-
-const allProjects = Array.from(new Set(RAW_ENTRIES.map(e => e.project))).sort();
-const projColor = Object.fromEntries(allProjects.map((p, i) => [p, PALETTE[i % PALETTE.length]]));
-
-function num(n) { return Number(n || 0).toLocaleString(); }
-function safeguardsOf(e) { return (e.revertedCount || 0) + (e.blockedCount || 0) + (e.skippedCount || 0); }
-function linesCutOf(e) { return Math.max(0, -(e.loc?.net ?? 0)); }
-function metricValue(e, m) {
-  if (m === 'cuts') return e.cutsCount || 0;
-  if (m === 'safeguards') return safeguardsOf(e);
-  return linesCutOf(e);
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function filteredEntries() {
-  const now = Date.now();
-  const cutoff = state.days > 0 ? now - state.days * 86400000 : 0;
-  return RAW_ENTRIES.filter(e => {
-    const t = new Date(e.finishedAt).getTime();
-    if (cutoff && t < cutoff) return false;
-    if (state.project !== 'ALL' && e.project !== state.project) return false;
-    if (state.hiddenProjects.has(e.project)) return false;
-    return true;
-  }).sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
+function visibleSessions() {
+  return state.project === 'ALL' ? ENTRIES : ENTRIES.filter(e => e.project === state.project);
 }
 
-function renderSidebar() {
-  const el = document.getElementById('projectList');
-  const counts = {};
-  for (const e of RAW_ENTRIES) counts[e.project] = (counts[e.project] || 0) + 1;
-
-  let html = \`<button class="proj-item \${state.project === 'ALL' ? 'active' : ''}" data-proj="ALL">
-    <span class="proj-left"><span class="proj-name">All projects</span></span>
-    <span class="proj-count mono">\${RAW_ENTRIES.length}</span>
-  </button>\`;
-
-  for (const p of allProjects) {
-    html += \`<button class="proj-item \${state.project === p ? 'active' : ''}" data-proj="\${p}">
-      <span class="proj-left"><span class="dot" style="background:\${projColor[p]}"></span><span class="proj-name">\${p}</span></span>
-      <span class="proj-count mono">\${counts[p] || 0}</span>
-    </button>\`;
-  }
-  el.innerHTML = html;
-  el.querySelectorAll('.proj-item').forEach(btn => {
-    btn.onclick = () => { state.project = btn.dataset.proj; render(); };
-  });
-}
-
-function sparkPath(values, color, id) {
-  const w = 260, h = 42;
-  const pts = values.length > 1 ? values : [0, values[0] || 1, values[0] || 1];
-  const max = Math.max(1, ...pts);
-  const step = w / (pts.length - 1);
-  const coords = pts.map((v, i) => [i * step, h - 6 - (v / max) * (h - 14)]);
-  let d = \`M \${coords[0][0].toFixed(1)} \${coords[0][1].toFixed(1)}\`;
-  for (let i = 1; i < coords.length; i++) {
-    const cx = ((coords[i - 1][0] + coords[i][0]) / 2).toFixed(1);
-    d += \` C \${cx} \${coords[i - 1][1].toFixed(1)}, \${cx} \${coords[i][1].toFixed(1)}, \${coords[i][0].toFixed(1)} \${coords[i][1].toFixed(1)}\`;
-  }
-  const area = \`\${d} L \${w} \${h} L 0 \${h} Z\`;
-  return \`<svg class="spark" viewBox="0 0 \${w} \${h}" preserveAspectRatio="none">
-    <defs><linearGradient id="\${id}" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="\${color}" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="\${color}" stop-opacity="0"/>
-    </linearGradient></defs>
-    <path d="\${area}" fill="url(#\${id})"/>
-    <path d="\${d}" fill="none" stroke="\${color}" stroke-width="1.8"/>
-  </svg>\`;
-}
-
-function renderKPIs(entries) {
-  const totalSessions = entries.length;
-  const totalLines = entries.reduce((s, e) => s + linesCutOf(e), 0);
-  const totalCuts = entries.reduce((s, e) => s + (e.cutsCount || 0), 0);
-  const totalGuards = entries.reduce((s, e) => s + safeguardsOf(e), 0);
-  const totalRev = entries.reduce((s, e) => s + (e.revertedCount || 0) + (e.blockedCount || 0), 0);
-
-  const chrono = [...entries].reverse();
-  const cards = [
-    { label: 'Sessions', color: '#60a5fa', val: num(totalSessions), sub: 'verified cleanup runs', series: chrono.map((_, i) => i + 1) },
-    { label: 'Lines cut', color: '#34d399', val: '-' + num(totalLines), sub: 'net dead lines removed', series: chrono.map(linesCutOf) },
-    { label: 'Atomic cuts', color: '#fbbf24', val: num(totalCuts), sub: 'verified git commits', series: chrono.map(e => e.cutsCount || 0) },
-    { label: 'Safeguards', color: '#c084fc', val: num(totalGuards), sub: \`\${totalRev} auto-reverted/blocked · \${totalGuards - totalRev} kept FPs\`, series: chrono.map(safeguardsOf) }
-  ];
-
-  document.getElementById('kpiGrid').innerHTML = cards.map((c, i) => \`
-    <div class="kpi-card">
-      <div>
-        <div class="kpi-head"><span class="dot" style="background:\${c.color}"></span><span>\${c.label}</span></div>
-        <div class="kpi-val mono">\${c.val}</div>
-        <div class="kpi-sub">\${c.sub}</div>
-      </div>
-      \${sparkPath(c.series, c.color, 'sg' + i)}
-    </div>
-  \`).join('');
-}
-
-function renderAreaChart(entries) {
-  const svg = document.getElementById('areaChart');
-  const days = state.days || 30;
-  const buckets = [];
-  const now = new Date();
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 86400000);
-    buckets.push(d.toISOString().slice(0, 10));
-  }
-
-  const activeProjs = (state.project === 'ALL' ? allProjects : [state.project]).filter(p => !state.hiddenProjects.has(p));
-  const dataByProj = {};
-  for (const p of activeProjs) dataByProj[p] = new Array(buckets.length).fill(0);
-  for (const e of entries) {
-    const k = e.finishedAt.slice(0, 10);
-    const idx = buckets.indexOf(k);
-    if (idx >= 0 && dataByProj[e.project]) {
-      dataByProj[e.project][idx] += metricValue(e, state.metric);
-    }
-  }
-
-  const totalMetric = entries.reduce((s, e) => s + metricValue(e, state.metric), 0);
-  const labelMap = { lines: 'Lines cut', cuts: 'Atomic cuts', safeguards: 'Safeguards triggered' };
-  document.getElementById('chartLabel').textContent = \`\${labelMap[state.metric]}, \${state.days ? 'last ' + state.days + ' days' : 'all time'}\`;
-  document.getElementById('chartBig').textContent = state.metric === 'lines' ? \`-\${num(totalMetric)} LOC\` : num(totalMetric);
-
-  const totals = buckets.map((_, i) => activeProjs.reduce((s, p) => s + dataByProj[p][i], 0));
-  const maxY = Math.max(10, ...totals);
-  const W = 960, H = 200, padT = 14;
-  const stepX = buckets.length > 1 ? W / (buckets.length - 1) : W;
-
-  const base = new Array(buckets.length).fill(0);
-  let paths = '';
-  for (const p of activeProjs) {
-    const top = base.map((b, i) => b + dataByProj[p][i]);
-    const topPts = top.map((v, i) => [i * stepX, H - (v / maxY) * (H - padT)]);
-    const botPts = base.map((v, i) => [i * stepX, H - (v / maxY) * (H - padT)]).reverse();
-
-    let d = \`M \${topPts[0][0].toFixed(1)} \${topPts[0][1].toFixed(1)}\`;
-    for (let i = 1; i < topPts.length; i++) {
-      const cx = ((topPts[i - 1][0] + topPts[i][0]) / 2).toFixed(1);
-      d += \` C \${cx} \${topPts[i - 1][1].toFixed(1)}, \${cx} \${topPts[i][1].toFixed(1)}, \${topPts[i][0].toFixed(1)} \${topPts[i][1].toFixed(1)}\`;
-    }
-    d += \` L \${botPts[0][0].toFixed(1)} \${botPts[0][1].toFixed(1)}\`;
-    for (let i = 1; i < botPts.length; i++) {
-      const cx = ((botPts[i - 1][0] + botPts[i][0]) / 2).toFixed(1);
-      d += \` C \${cx} \${botPts[i - 1][1].toFixed(1)}, \${cx} \${botPts[i][1].toFixed(1)}, \${botPts[i][0].toFixed(1)} \${botPts[i][1].toFixed(1)}\`;
-    }
-    d += ' Z';
-    paths += \`<path d="\${d}" fill="\${projColor[p]}" fill-opacity="0.72" stroke="\${projColor[p]}" stroke-width="1"/>\`;
-    for (let i = 0; i < base.length; i++) base[i] = top[i];
-  }
-
-  // Axis ticks + dots
-  let axis = \`<line x1="0" y1="\${H}" x2="\${W}" y2="\${H}" stroke="rgba(255,255,255,0.08)"/>\`;
-  const tickEvery = Math.max(1, Math.floor(buckets.length / 6));
-  for (let i = 0; i < buckets.length; i += tickEvery) {
-    const x = (i * stepX).toFixed(1);
-    const lbl = buckets[i].slice(5);
-    axis += \`<text x="\${x}" y="216" fill="#64748b" font-size="10" font-family="monospace">\${lbl}</text>\`;
-  }
-  svg.innerHTML = paths + axis;
-
-  const leg = document.getElementById('legend');
-  leg.innerHTML = (state.project === 'ALL' ? allProjects : [state.project]).map(p => \`
-    <span class="legend-pill \${state.hiddenProjects.has(p) ? 'dimmed' : ''}" data-leg="\${p}">
-      <span class="dot" style="background:\${projColor[p]}"></span>\${p}
-    </span>
-  \`).join('');
-  leg.querySelectorAll('.legend-pill').forEach(pill => {
-    pill.onclick = () => {
-      const p = pill.dataset.leg;
-      if (state.hiddenProjects.has(p)) state.hiddenProjects.delete(p);
-      else state.hiddenProjects.add(p);
-      render();
-    };
-  });
-}
-
-function renderSessions(entries) {
-  const q = state.search.trim().toLowerCase();
-  const list = entries.filter(e => {
-    if (!q) return true;
-    const hay = \`\${e.project} \${e.cutBranch} \${(e.cuts || []).map(c => c.target).join(' ')}\`.toLowerCase();
-    return hay.includes(q);
-  });
-  document.getElementById('sessCount').textContent = list.length;
-
-  const tbody = document.getElementById('sessBody');
-  if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="5" style="color:var(--dim);padding:20px 6px">No sessions in this range yet. Run <code>provedead.mjs receipt --close</code> to log real runs.</td></tr>';
-    return;
-  }
-
-  tbody.innerHTML = list.slice(0, 12).map((e, idx) => {
-    const dt = new Date(e.finishedAt).toISOString().slice(5, 16).replace('T', ' ');
-    const title = e.cuts?.[0]?.target || e.cutBranch;
-    const guards = safeguardsOf(e);
-    return \`<tr data-idx="\${idx}">
-      <td>
-        <div class="sess-title">\${title}</div>
-        <div class="sess-meta"><span class="dot" style="display:inline-block;background:\${projColor[e.project]};margin-right:5px"></span>\${e.project} · \${dt}</div>
-      </td>
-      <td class="num mono">\${e.cutsCount || 0}</td>
-      <td class="num mono" style="color:var(--green)">-\${num(linesCutOf(e))}</td>
-      <td class="num mono"><span class="pill-guard">\${guards}</span></td>
-      <td class="num"><span class="pill-pass">● PASS</span></td>
-    </tr>\`;
-  }).join('');
-
-  tbody.querySelectorAll('tr[data-idx]').forEach(tr => {
-    tr.onclick = () => openSessionDetail(list[Number(tr.dataset.idx)]);
-  });
-}
-
-function hexPoints(cx, cy, r) {
-  const pts = [];
-  for (let i = 0; i < 6; i++) {
-    const a = (Math.PI / 180) * (60 * i - 30);
-    pts.push(\`\${(cx + r * Math.cos(a)).toFixed(1)},\${(cy + r * Math.sin(a)).toFixed(1)}\`);
-  }
-  return pts.join(' ');
-}
-
-function renderActivity(entries) {
-  const byDay = {};
-  for (const e of entries) {
-    const d = e.finishedAt.slice(0, 10);
-    byDay[d] = (byDay[d] || 0) + linesCutOf(e) + (e.cutsCount || 1) * 10;
-  }
-  const vals = Object.values(byDay);
-  const maxV = Math.max(1, ...vals);
-  const colors = ['#1b1e28', '#3b2458', '#7c2d6c', '#c84b68', '#fb923c', '#fbbf24'];
-
-  const weeks = 12, r = 9.5, dx = r * Math.sqrt(3) + 2.5, dy = r * 1.5 + 2.5;
-  const now = new Date();
-  let hexSvg = '';
-  let activeDays = 0;
-  for (let w = 0; w < weeks; w++) {
-    for (let d = 0; d < 7; d++) {
-      const daysBack = (weeks - 1 - w) * 7 + (6 - d);
-      const dt = new Date(now.getTime() - daysBack * 86400000).toISOString().slice(0, 10);
-      const v = byDay[dt] || 0;
-      if (v > 0) activeDays++;
-      const level = v === 0 ? 0 : Math.min(5, Math.ceil((v / maxV) * 5));
-      const cx = 24 + w * dx + (d % 2 ? dx / 2 : 0);
-      const cy = 14 + d * dy;
-      hexSvg += \`<polygon points="\${hexPoints(cx, cy, r - 0.8)}" fill="\${colors[level]}"><title>\${dt}: \${v ? Math.round(v) + ' activity' : 'no runs'}</title></polygon>\`;
-    }
-  }
-  document.getElementById('hexMap').innerHTML = hexSvg;
-
-  const totalLines = entries.reduce((s, e) => s + linesCutOf(e), 0);
-  const avgLines = entries.length ? Math.round(totalLines / entries.length) : 0;
-  const maxSession = entries.reduce((best, e) => (linesCutOf(e) > linesCutOf(best || {}) ? e : best), null);
-  const totalFps = entries.reduce((s, e) => s + (e.skippedCount || 0), 0);
-
-  document.getElementById('activityStats').innerHTML = \`
-    <div class="stat-big-pair">
-      <div>
-        <div style="font-size:11px;color:var(--green)">◆ Active days</div>
-        <div class="stat-big-num mono">\${activeDays}</div>
-        <div style="font-size:11px;color:var(--dim)">last 84 days</div>
-      </div>
-      <div>
-        <div style="font-size:11px;color:var(--amber)">◆ False positives spared</div>
-        <div class="stat-big-num mono">\${num(totalFps)}</div>
-        <div style="font-size:11px;color:var(--dim)">verified live traps</div>
-      </div>
-    </div>
-    <div class="stat-row"><span>Biggest cleanup</span><span class="mono">\${maxSession ? '-' + num(linesCutOf(maxSession)) + ' LOC (' + maxSession.project + ')' : '—'}</span></div>
-    <div class="stat-row"><span>Average cut / session</span><span class="mono">-\${num(avgLines)} LOC</span></div>
-    <div class="stat-row"><span>Verify pass rate</span><span class="mono" style="color:var(--green)">100% (reverts on fail)</span></div>
-  \`;
-}
-
-function openSessionDetail(e) {
-  document.getElementById('detailTitle').textContent = \`\${e.project} · \${e.cutBranch}\`;
-  const cutsHtml = (e.cuts || []).map(c =>
-    \`<div style="padding:6px 0;border-bottom:1px solid var(--border)"><span class="mono" style="color:var(--green)">[\${(c.sha || '').slice(0, 7)}]</span> <strong>\${c.target}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px">\${c.reason}</div></div>\`
-  ).join('');
-  document.getElementById('detailBody').innerHTML = \`
-    <div class="sub">Base: <span class="mono">\${e.baseBranch} @ \${(e.baseSha || '').slice(0, 8)}</span> · Verify: <span class="mono">\${e.verifyCmd}</span></div>
-    <div style="margin-top:12px">\${cutsHtml}</div>
-    <div style="margin-top:14px;font-size:12px;color:var(--muted)">Undo all:</div>
-    <div class="code-box mono">\${(e.undoCommands || []).join('\\n')}</div>
-  \`;
-  document.getElementById('detailModal').classList.add('open');
-}
-
-function closeModal(id) { document.getElementById(id).classList.remove('open'); }
-window.closeModal = closeModal;
-
-function drawShareCard(entries) {
-  const c = document.getElementById('shareCanvas');
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#090b10';
-  ctx.fillRect(0, 0, 1200, 630);
-  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(24, 24, 1152, 582);
-
-  // Mini logo
-  ctx.fillStyle = '#111622';
-  ctx.fillRect(68, 64, 64, 64);
-  ctx.strokeStyle = '#f1f5f9'; ctx.lineWidth = 5;
-  ctx.beginPath(); ctx.moveTo(86, 116); ctx.lineTo(86, 82); ctx.stroke();
-  ctx.fillStyle = '#34d399';
-  ctx.beginPath(); ctx.arc(86, 80, 7, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.moveTo(86, 102); ctx.quadraticCurveTo(92, 95, 100, 95); ctx.lineTo(116, 95); ctx.stroke();
-  ctx.fillStyle = '#fbbf24'; ctx.fillRect(104, 80, 10, 4);
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 40px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif';
-  ctx.fillText('provedead', 150, 106);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '400 20px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif';
-  ctx.fillText('Every dead-code cut is evidenced, verified, and reversible.', 150, 138);
-
-  const totalLines = entries.reduce((s, e) => s + linesCutOf(e), 0);
-  const totalCuts = entries.reduce((s, e) => s + (e.cutsCount || 0), 0);
-  const totalGuards = entries.reduce((s, e) => s + safeguardsOf(e), 0);
-
-  const boxes = [
-    ['SESSIONS', num(entries.length), '#60a5fa'],
-    ['LINES CUT', '-' + num(totalLines), '#34d399'],
-    ['ATOMIC CUTS', num(totalCuts), '#fbbf24'],
-    ['SAFEGUARDS', num(totalGuards), '#c084fc']
-  ];
-  boxes.forEach(([lbl, val, col], i) => {
-    const x = 68 + i * 272;
-    ctx.fillStyle = '#12151f';
-    ctx.fillRect(x, 210, 250, 170);
-    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
-    ctx.strokeRect(x, 210, 250, 170);
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(x + 24, 246, 5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 14px monospace';
-    ctx.fillText(lbl, x + 38, 251);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 44px monospace';
-    ctx.fillText(val, x + 22, 326);
-  });
-
-  ctx.fillStyle = '#64748b';
-  ctx.font = '500 18px monospace';
-  ctx.fillText('npx skills add zero8-root/provedead  ·  github.com/zero8-root/provedead', 68, 548);
-  if (IS_DEMO) {
-    ctx.fillStyle = '#fbbf24';
-    ctx.fillText('DEMO PREVIEW', 980, 548);
-  }
+function initFilter() {
+  const sel = document.getElementById('projFilter');
+  const projs = Array.from(new Set(ENTRIES.map(e => e.project))).sort();
+  sel.innerHTML = '<option value="ALL">All repositories (' + ENTRIES.length + ')</option>' +
+    projs.map(p => '<option value="' + esc(p) + '">' + esc(p) + '</option>').join('');
+  sel.onchange = () => { state.project = sel.value; state.selectedIdx = 0; render(); };
 }
 
 function render() {
-  const entries = filteredEntries();
-  renderSidebar();
-  document.getElementById('crumb').textContent = \`Board / \${state.project === 'ALL' ? 'All projects' : state.project}\`;
-  document.getElementById('pageTitle').textContent = state.project === 'ALL' ? 'All projects' : state.project;
-  const oldest = RAW_ENTRIES.length
-    ? new Date(Math.min(...RAW_ENTRIES.map(e => new Date(e.finishedAt).getTime()))).toISOString().slice(0, 10)
-    : 'today';
-  document.getElementById('subtitle').textContent = \`\${entries.length} session(s) shown · \${RAW_ENTRIES.length} total since \${oldest}\`;
-  renderKPIs(entries);
-  renderAreaChart(entries);
-  renderSessions(entries);
-  renderActivity(entries);
+  const root = document.getElementById('content');
+  const list = visibleSessions();
+  if (!list.length) {
+    root.innerHTML = \`<div class="empty-state">
+      <h2>No cleanup sessions logged yet</h2>
+      <p>Every time you finish a session with <code class="mono">provedead.mjs receipt --close</code>, its real git commits, spared traps, and undo commands appear on this local bench.</p>
+      <div class="undo-pre mono" style="max-width:460px;margin:0 auto;text-align:left">node skills/provedead/scripts/provedead.mjs scan\nnode skills/provedead/scripts/provedead.mjs init</div>
+    </div>\`;
+    return;
+  }
+
+  const s = list[Math.min(state.selectedIdx, list.length - 1)];
+  const netCut = Math.max(0, -(s.loc?.net ?? 0));
+  const cutsCount = s.cutsCount ?? (s.cuts?.length ?? 0);
+  const revCount = s.revertedCount ?? (s.reverted?.length ?? 0);
+  const blkCount = s.blockedCount ?? (s.blocked?.length ?? 0);
+  const skipCount = s.skippedCount ?? (s.skipped?.length ?? 0);
+  const totalDecisions = Math.max(1, cutsCount + skipCount + revCount + blkCount);
+
+  const cutPct = (cutsCount / totalDecisions) * 100;
+  const keptPct = (skipCount / totalDecisions) * 100;
+  const revPct = ((revCount + blkCount) / totalDecisions) * 100;
+
+  const maxDel = Math.max(1, ...(s.cuts || []).map(c => c.loc?.deleted || 1));
+
+  const stripHtml = list.length > 1 ? \`<div class="strip">\${list.map((item, i) => \`
+    <button class="sess-chip \${i === state.selectedIdx ? 'active' : ''}" data-i="\${i}">
+      <strong>\${esc(item.project)}</strong>
+      <span class="mono">\${esc(item.cutBranch)}</span>
+      <span class="mono" style="color:var(--safe)">-\${Math.max(0, -(item.loc?.net ?? 0))} LOC</span>
+    </button>
+  \`).join('')}</div>\` : '';
+
+  const cutsHtml = (s.cuts || []).map(c => {
+    const del = c.loc?.deleted ?? 0;
+    const add = c.loc?.added ?? 0;
+    const w = Math.max(8, Math.round((del / maxDel) * 100));
+    return \`<div class="cut-item">
+      <div class="rail"><div class="node"></div><div class="stem"></div></div>
+      <div class="cut-card">
+        <div class="cut-top">
+          <span class="cut-target mono">\${esc(c.target)}</span>
+          <div class="cut-meta mono">
+            <span class="sha-tag">\${esc((c.sha || '').slice(0, 7))}</span>
+            <span class="delta-add">+\${add}</span>
+            <span class="delta-del">-\${del}</span>
+          </div>
+        </div>
+        <div class="cut-reason">\${esc(c.reason)}</div>
+        <div class="diff-bar-wrap"><div class="diff-bar-fill" style="width:\${w}%"></div></div>
+      </div>
+    </div>\`;
+  }).join('') || '<div style="padding:16px;color:var(--dim);font-size:12.5px">No cuts committed in this session.</div>';
+
+  const revAndBlockHtml = [
+    ...(s.reverted || []).map(r => \`<div class="trap-card danger">
+      <div class="trap-head"><span class="trap-name mono">\${esc(r.target)}</span><span class="tag-danger mono">AUTO-REVERTED</span></div>
+      <div class="trap-reason">Verification exited with code \${esc(r.exitCode)}; hard-reverted to last safe commit.</div>
+    </div>\`),
+    ...(s.blocked || []).map(b => \`<div class="trap-card danger">
+      <div class="trap-head"><span class="trap-name mono">\${esc(b.target)}</span><span class="tag-danger mono">BLOCKED</span></div>
+      <div class="trap-reason">Protected path touched: \${esc((b.violations || []).join(', '))}.</div>
+    </div>\`)
+  ].join('');
+
+  const keptHtml = (s.skipped || []).map(k => \`<div class="trap-card">
+    <div class="trap-head"><span class="trap-name mono">\${esc(k.target)}</span><span class="tag-live mono">LIVE · KEPT</span></div>
+    <div class="trap-reason">\${esc(k.reason)}</div>
+  </div>\`).join('') || '<div style="color:var(--dim);font-size:12px">No false positives logged.</div>';
+
+  const undoText = (s.undoCommands || []).join('\\n');
+
+  root.innerHTML = \`
+    \${stripHtml}
+
+    <div class="telemetry">
+      <div class="cell">
+        <div class="cell-label">Active Session</div>
+        <div style="font-size:18px;font-weight:700;margin-top:6px">\${esc(s.project)}</div>
+        <div class="branch-line mono">
+          <span class="sha-tag">\${esc(s.baseBranch)} @ \${esc((s.baseSha || '').slice(0, 8))}</span>
+          <span style="color:var(--dim)">→</span>
+          <span style="color:var(--safe)">\${esc(s.cutBranch)}</span>
+        </div>
+      </div>
+      <div class="cell">
+        <div class="cell-label">Net Dead Code Cut</div>
+        <div class="cell-val mono" style="color:var(--safe)">-\${netCut} <span style="font-size:13px;font-weight:500">LOC</span></div>
+        <div class="cell-sub mono">+\${s.loc?.added ?? 0} / -\${s.loc?.deleted ?? 0} across \${s.loc?.filesChanged ?? 0} files</div>
+      </div>
+      <div class="cell">
+        <div class="cell-label">Atomic Cuts</div>
+        <div class="cell-val mono">\${cutsCount}</div>
+        <div class="cell-sub">1 verified commit each</div>
+      </div>
+      <div class="cell">
+        <div class="cell-label">Traps Spared</div>
+        <div class="cell-val mono" style="color:var(--live)">\${skipCount}</div>
+        <div class="cell-sub">live false positives kept</div>
+      </div>
+      <div class="cell">
+        <div class="cell-label">Verify Gate</div>
+        <div class="cell-val mono" style="color:var(--safe);font-size:20px;margin-top:10px">PASS</div>
+        <div class="cell-sub mono">\${esc(s.verifyCmd)}</div>
+      </div>
+    </div>
+
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 16px">
+      <div class="ratio-bar">
+        <div class="seg-cut" style="width:\${cutPct}%"></div>
+        <div class="seg-kept" style="width:\${keptPct}%"></div>
+        <div class="seg-rev" style="width:\${revPct}%"></div>
+      </div>
+      <div class="ratio-legend mono">
+        <span><i class="sq" style="background:var(--safe)"></i>\${cutsCount} evidenced cuts committed</span>
+        <span><i class="sq" style="background:var(--live)"></i>\${skipCount} live false positives spared</span>
+        <span><i class="sq" style="background:var(--danger)"></i>\${revCount} auto-reverted · \${blkCount} protected blocks</span>
+      </div>
+    </div>
+
+    <div class="bench-grid">
+      <div class="panel">
+        <div class="panel-hdr">
+          <h2>Atomic Cut Ledger (Verified Commits)</h2>
+          <span class="count-badge mono">\${cutsCount} commits · 0V verified</span>
+        </div>
+        <div class="timeline">\${cutsHtml}</div>
+      </div>
+
+      <div class="side-stack">
+        \${revAndBlockHtml ? \`<div class="panel">
+          <div class="panel-hdr">
+            <h2>Harness Interventions</h2>
+            <span class="count-badge mono">\${revCount + blkCount}</span>
+          </div>
+          <div class="trap-list">\${revAndBlockHtml}</div>
+        </div>\` : ''}
+
+        <div class="panel">
+          <div class="panel-hdr">
+            <h2>Safeguard Inspector — Spared Live Traps</h2>
+            <span class="count-badge mono">\${skipCount} kept</span>
+          </div>
+          <div class="trap-list">\${keptHtml}</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr">
+            <h2>Reversible Rollback (Cross-Shell)</h2>
+            <button id="copyUndoBtn" class="btn" style="padding:3px 9px;font-size:11px">Copy Undo</button>
+          </div>
+          <div class="undo-box">
+            <div class="undo-pre mono">\${esc(undoText)}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  \`;
+
+  root.querySelectorAll('.sess-chip').forEach(btn => {
+    btn.onclick = () => { state.selectedIdx = Number(btn.dataset.i); render(); };
+  });
+  const copyBtn = document.getElementById('copyUndoBtn');
+  if (copyBtn) {
+    copyBtn.onclick = () => {
+      navigator.clipboard?.writeText(undoText);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = 'Copy Undo'; }, 1400);
+    };
+  }
 }
 
-document.getElementById('rangeSeg').querySelectorAll('button').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('#rangeSeg button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    state.days = Number(btn.dataset.days);
-    render();
-  };
-});
-document.getElementById('metricSeg').querySelectorAll('button').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('#metricSeg button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    state.metric = btn.dataset.metric;
-    render();
-  };
-});
-document.getElementById('searchInput').oninput = (ev) => { state.search = ev.target.value; render(); };
-document.getElementById('themeBtn').onclick = () => { document.documentElement.classList.toggle('light'); };
-document.getElementById('shareBtn').onclick = () => {
-  drawShareCard(filteredEntries());
-  document.getElementById('shareModal').classList.add('open');
+function drawAuditCard() {
+  const list = visibleSessions();
+  const s = list[Math.min(state.selectedIdx, list.length - 1)];
+  const c = document.getElementById('cardCanvas');
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#0c0e12';
+  ctx.fillRect(0, 0, 1200, 630);
+  ctx.strokeStyle = '#252b38';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(24, 24, 1152, 582);
+
+  ctx.fillStyle = '#10b981';
+  ctx.fillRect(24, 24, 1152, 6);
+
+  ctx.fillStyle = '#eef2f6';
+  ctx.font = '700 42px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif';
+  ctx.fillText('provedead  ·  0V Audit Report', 68, 108);
+
+  ctx.fillStyle = '#93a0b4';
+  ctx.font = '500 20px monospace';
+  ctx.fillText((s?.project || 'repository') + '  ·  ' + (s?.cutBranch || ''), 68, 148);
+
+  const net = Math.max(0, -(s?.loc?.net ?? 0));
+  const stats = [
+    ['NET CUT', '-' + net + ' LOC', '#10b981'],
+    ['ATOMIC COMMITS', String(s?.cutsCount ?? 0), '#eef2f6'],
+    ['TRAPS SPARED', String(s?.skippedCount ?? 0), '#f59e0b'],
+    ['VERIFY GATE', '100% PASS', '#10b981']
+  ];
+  stats.forEach(([lbl, val, col], i) => {
+    const x = 68 + i * 270;
+    ctx.fillStyle = '#13161d';
+    ctx.fillRect(x, 200, 248, 165);
+    ctx.strokeStyle = '#252b38';
+    ctx.strokeRect(x, 200, 248, 165);
+    ctx.fillStyle = '#626e84';
+    ctx.font = '600 14px monospace';
+    ctx.fillText(lbl, x + 20, 240);
+    ctx.fillStyle = col;
+    ctx.font = '700 36px monospace';
+    ctx.fillText(val, x + 20, 310);
+  });
+
+  ctx.fillStyle = '#93a0b4';
+  ctx.font = '400 19px -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif';
+  ctx.fillText('Every dead-code cut is evidenced, verified, and reversible.', 68, 446);
+  ctx.fillStyle = '#626e84';
+  ctx.font = '500 17px monospace';
+  ctx.fillText('npx skills add zero8-root/provedead  ·  github.com/zero8-root/provedead', 68, 548);
+}
+
+document.getElementById('themeBtn').onclick = () => document.documentElement.classList.toggle('light');
+document.getElementById('exportBtn').onclick = () => {
+  drawAuditCard();
+  document.getElementById('cardModal').classList.add('open');
 };
-document.getElementById('downloadPngBtn').onclick = () => {
+document.getElementById('dlBtn').onclick = () => {
   const a = document.createElement('a');
-  a.download = 'provedead-card.png';
-  a.href = document.getElementById('shareCanvas').toDataURL('image/png');
+  a.download = 'provedead-audit-card.png';
+  a.href = document.getElementById('cardCanvas').toDataURL('image/png');
   a.click();
 };
-document.getElementById('copyMdBtn').onclick = () => {
-  const e = filteredEntries();
-  const lines = e.reduce((s, x) => s + linesCutOf(x), 0);
-  const cuts = e.reduce((s, x) => s + (x.cutsCount || 0), 0);
-  const guards = e.reduce((s, x) => s + safeguardsOf(x), 0);
-  navigator.clipboard?.writeText(\`provedead: -\${lines} dead lines cut across \${e.length} sessions (\${cuts} atomic commits, \${guards} safeguards triggered) — https://github.com/zero8-root/provedead\`);
-  document.getElementById('copyMdBtn').textContent = 'Copied!';
-  setTimeout(() => { document.getElementById('copyMdBtn').textContent = 'Copy Markdown'; }, 1500);
-};
-['detailModal', 'shareModal'].forEach(id => {
-  document.getElementById(id).addEventListener('click', (ev) => {
-    if (ev.target.id === id) closeModal(id);
-  });
+document.getElementById('cardModal').addEventListener('click', (e) => {
+  if (e.target.id === 'cardModal') e.currentTarget.classList.remove('open');
 });
 
+initFilter();
 render();
 </script>
 </body>
@@ -1047,21 +744,19 @@ function tryOpenBrowser(filePath) {
       spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' }).unref();
     }
   } catch {
-    // Non-fatal in headless environments
+    // non-fatal
   }
 }
 
 const flags = parseFlags(process.argv.slice(2));
-const historyPath = getHistoryPath();
-const realEntries = loadHistory(historyPath);
-const useDemo = Boolean(flags.demo) || realEntries.length === 0;
-const entries = useDemo ? makeDemoEntries() : realEntries;
+const historyPath = getHistoryPath(flags);
+const entries = loadHistory(historyPath);
 
 const outPath = flags.out
   ? resolve(flags.out)
   : resolve(homedir(), '.provedead', 'board.html');
 mkdirSync(dirname(outPath), { recursive: true });
-writeFileSync(outPath, buildHtml(entries, useDemo, historyPath), 'utf8');
+writeFileSync(outPath, buildHtml(entries, historyPath), 'utf8');
 
 console.log(
   JSON.stringify(
@@ -1069,8 +764,7 @@ console.log(
       status: 'generated',
       boardPath: outPath,
       historyPath,
-      sessionsLoaded: entries.length,
-      demoMode: useDemo
+      sessionsLoaded: entries.length
     },
     null,
     2
