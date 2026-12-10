@@ -14,32 +14,44 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.1.0-0f172a">
+  <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
+  <img alt="version" src="https://img.shields.io/badge/version-0.2.0-0f172a">
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981">
-  <img alt="tests" src="https://img.shields.io/badge/tests-9%2F9%20passing-10b981">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155">
 </p>
 
 ---
 
-## Install
+## Install & Use (Zero Flags Needed)
 
 ```bash
 npx skills add zero8-root/provedead
 ```
 
-Installs all 3 skills (`provedead`, `provedead-scan`, `provedead-diff`). Works with **Claude Code**, **Antigravity**, **Cursor**, **Codex**, or standalone from the terminal without an AI agent. See [INSTALL.md](./INSTALL.md) for single-skill and manual setup.
-
-### Skills & Invocation
+Then just invoke a skill inside your repo—**no flags required** (`provedead` auto-detects your verify command and build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
 
 | Skill | What It Does | Claude Code / Antigravity / Cursor | OpenAI Codex |
 | :--- | :--- | :---: | :---: |
 | **`provedead`** | Full-repo scan, triage, isolated branch, atomic verified cuts & receipt | `/provedead` | `$provedead` |
-| **`provedead-scan`** | Strictly read-only audit & false-positive report (zero file/git edits) | `/provedead-scan` | `$provedead-scan` |
+| **`provedead-scan`** | Strictly read-only audit & trap pre-screen (zero file/git edits) | `/provedead-scan` | `$provedead-scan` |
 | **`provedead-diff`** | PR / branch-scoped cleanup on changed files only (daily driver) | `/provedead-diff` | `$provedead-diff` |
 
-> Each agent automatically maps `name` in `SKILL.md` to its native prefix (`/` or `$`), or triggers automatically from natural prompts like *"clean up dead code with provedead"*.
+> Each agent binds `name` in `SKILL.md` to its native prefix (`/` or `$`) automatically, or triggers from natural prompts like *"clean up dead code with provedead"*. See [INSTALL.md](./INSTALL.md) for manual setup and standalone CLI usage.
+
+---
+
+## Local Board (`provedead board`)
+
+Every completed session (`receipt --close`) logs a 1-line summary locally to `~/.provedead/history.jsonl` (100% local, zero cloud, zero dependencies). Run `provedead.mjs board` anytime to inspect cleanup history across projects or export a 1200×630 PNG **Share card**:
+
+<p align="center">
+  <img alt="provedead local board preview" src="./assets/board-preview.png" width="100%">
+</p>
+
+<p align="center">
+  <sub>Demo preview (run <code>npm run board:demo</code> to try it locally; switches automatically to your real sessions once recorded).</sub>
+</p>
 
 ---
 
@@ -53,26 +65,26 @@ Measured on our neutral 22-file TypeScript fixture ([benchmarks/README.md](./ben
 | **Stock AI Agent** *(`flash`, no skill, `n=10`)* | Passed 10/10 runs | 100% | **Dirty on `main` (`0` commits in 10/10 runs)** | Manual |
 | **`provedead`** *(`flash` + `SKILL.md` + `provedead.mjs`)* | **Passed (`11/11`)** | **100%** | **Isolated branch + 7 atomic commits + locked test/config paths** | **2-line `Undo all`** |
 
-> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. It exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs.
+> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. It exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local history tracking (`board`).
 
 ---
 
 ## How It Works
 
 ```text
-1. Scan (read-only)   Run local knip/eslint/tsc → separate dead code from runtime false positives
-2. Init harness       Clean-tree gate → isolated branch → clean dist/ → passing baseline check
-3. Atomic cut loop    1 cut → protected-path lock → verify → atomic commit (or hard-revert)
-4. Receipt & undo     Real git diff stats + skipped false positives + cross-shell 2-line undo
+1. scan         Run local knip/eslint → separate [DEAD?] from [TRAP?] (dynamic import, Worker, exports, arity)
+2. init         Auto-detect verify/clean → clean-tree gate → isolated branch → passing baseline check
+3. commit-cut   1 cut → protected-path lock → wipe stale dist/ → verify → atomic commit (or hard-revert)
+4. receipt      Real git stats + skipped false positives + cross-shell 2-line undo + log to local board
 ```
 
-Named after the electrical safety procedure **proving dead**—testing a circuit carries zero voltage before cutting a wire.
+Named after the electrical safety procedure **proving dead**—verifying a circuit carries zero voltage before cutting a wire.
 
 ---
 
 ## Example Output
 
-Verbatim receipt from our live end-to-end run on `benchmarks/fixture`:
+Verbatim receipt from our end-to-end run on `benchmarks/fixture` (more examples including `provedead scan` output in [examples/README.md](./examples/README.md)):
 
 ```text
 PROVEDEAD RECEIPT (branch: provedead/cut-20261210-171622)
@@ -116,35 +128,47 @@ Skipped / Kept:
 
 ---
 
-## Harness Commands (`provedead.mjs`)
-
-| Command | What It Enforces |
-| :--- | :--- |
-| `init --verify "<cmd>" [--clean dist] [--protect path]` | Requires clean tree, wipes untracked build dir, verifies baseline passes, checks out `provedead/cut-*` (supports worktrees & non-`main` branches). |
-| `commit-cut --reason "<evidence>" [--target "<name>"]` | Checks `HEAD` for rogue commits, blocks protected paths, cleans build dir, runs `--verify` → commits atomically or hard-reverts (`git reset --hard && git clean -fd`). |
-| `skip --target "<name>" --reason "<why live>"` | Logs intentionally kept false positives for the receipt. |
-| `receipt [--json] [--close]` | Prints stats & cross-shell 2-line undo directly from git (`--close` clears session metadata). |
-| `abort` | Reverts uncommitted edits, returns to base branch, deletes cut branch, clears stale sessions safely. |
-
----
-
 ## What's Mechanically Locked
 
 Any cut touching these paths is **blocked and reverted automatically** (exit code `2`):
 
 - **Tests & snapshots:** `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*.snap`, `test_*.py`, `*_test.go`, `conftest.py`
 - **Manifests & lockfiles:** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `pyproject.toml`, `go.mod`, `Cargo.toml`
-- **Build, lint & framework configs:** `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs
+- **Build, lint & framework configs:** `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs
 - **CI, infra, secrets & migrations:** `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/`
-- **Custom paths:** anything passed via `--protect "<path>"`
 
-Full checklist & language triage guides (JS/TS, Python, Go, Rust) live in [`skills/provedead/references/`](./skills/provedead/references/).
+<details>
+<summary><strong>Optional: Advanced CLI flags &amp; <code>.provedead.json</code> config</strong></summary>
+
+Most users never need CLI flags—`provedead` reads `.provedead.json` or auto-detects from your project files. If you want explicit overrides:
+
+| Command | Optional Flags |
+| :--- | :--- |
+| `node provedead.mjs scan` | `--json` |
+| `node provedead.mjs init` | `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--allow-detached` |
+| `node provedead.mjs commit-cut` | `--reason "<evidence>"` (required), `--target "<name>"` |
+| `node provedead.mjs skip` | `--target "<name>"`, `--reason "<why live>"` |
+| `node provedead.mjs receipt` | `--json`, `--close`, `--no-history` |
+| `node provedead.mjs board` | `--demo`, `--out "<file.html>"`, `--no-open` |
+| `node provedead.mjs abort` | *(restores base branch &amp; cleans stale sessions)* |
+
+Or save repo defaults once in `.provedead.json`:
+
+```json
+{
+  "verify": "npm run build && npm test",
+  "clean": ["dist"],
+  "protect": ["src/billing"]
+}
+```
+
+</details>
 
 ---
 
 ## Limitations
 
-- **Tests passing ≠ production safety.** External webhooks, DB/CMS string dispatch, or reflection outside local tests cannot be caught by `--verify`.
+- **Tests passing ≠ production safety.** External webhooks, DB/CMS string dispatch, or reflection outside local tests cannot be caught by local verification.
 - **Guardrail, not a sandbox.** Built to catch honest mistakes and agent workflow drift, not malicious shell scripts.
 - **No auto-removal of dependencies or comments.** Unused deps are advisory only (no lockfile churn); comments are never auto-deleted.
 - **`--clean` only wipes untracked directories.** Any directory containing git-tracked files is refused automatically.
@@ -157,7 +181,7 @@ Full checklist & language triage guides (JS/TS, Python, Go, Rust) live in [`skil
 npm test
 ```
 
-Runs 9 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)): stale `dist/` trap, `git add`/`git rm` rollback, subdirectory runs, git worktrees, multi-language protected paths, rogue commit detection, stale-session abort, and exact undo.
+Runs 12 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect, `.provedead.json` lock, `scan` trap pre-screening, stale `dist/` cleanup, `git add`/`git rm` rollback, git worktrees, multi-language protected paths, rogue commits, `board` HTML generation, and exact undo.
 
 ## License
 

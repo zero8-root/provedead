@@ -1,16 +1,30 @@
 #!/usr/bin/env node
 /**
- * provedead v0.1.0 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.2.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const PROTECTED_PATTERNS = [
+  // Harness config itself
+  /(^|\/)\.provedead\.json$/i,
   // Tests & snapshots (JS/TS, Python, Go, Rust)
   /(^|\/)(tests?|__tests__|__snapshots__)\//i,
   /\.(test|spec)\.[^/]+$/i,
@@ -52,14 +66,17 @@ const HELP_TEXT = `provedead v${VERSION} — Deterministic git & verification ha
 Usage:
   node provedead.mjs <command> [options]
 
-Commands:
-  init        --verify "<cmd>" [--clean "<dir>"] [--protect "<pattern>"] [--allow-detached]
+Commands (no flags required when auto-detectable or configured via .provedead.json):
+  scan        [--json]
+              Read-only scan using locally installed analyzers (knip/eslint) + trap pre-screen,
+              plus auto-detected verify & clean settings. Modifies zero files.
+
+  init        [--verify "<cmd>"] [--clean "<dir>"] [--protect "<path>"] [--allow-detached]
               Verify clean tree & passing baseline, then create isolated provedead/cut-* branch.
-              --clean can be repeated or comma-separated (e.g. --clean dist,.next); refuses tracked paths.
-              --protect adds extra protected path prefixes/filenames (repeatable or comma-separated).
+              Reads .provedead.json or auto-detects verify/clean if flags are omitted.
 
   commit-cut  --reason "<evidence>" [--target "<label>"]
-              Check HEAD integrity & protected paths, clean build dirs, run --verify:
+              Check HEAD integrity & protected paths, clean build dirs, run verify:
               - PASS (exit 0): commit atomically with evidence trailers.
               - Protected path touched (exit 2): hard-revert at repo root & record blocked.
               - Verify failed (exit 3): hard-revert at repo root & record reverted.
@@ -69,9 +86,12 @@ Commands:
 
   status      Show current session state and any dirty working-tree files.
 
-  receipt     [--json] [--close]
+  receipt     [--json] [--close] [--no-history]
               Print receipt computed directly from git stats and session logs.
-              Pass --close to remove session metadata after printing (keeps cut branch).
+              --close clears session metadata and appends summary to ~/.provedead/history.jsonl.
+
+  board       [--demo] [--out "<file.html>"] [--no-open]
+              Generate a local dark-mode dashboard (with Share card) from ~/.provedead/history.jsonl.
 
   abort       Revert uncommitted changes, return to base branch, delete cut branch, clear session.
 
@@ -110,10 +130,17 @@ function getSessionPath(repoRoot) {
   return resolve(repoRoot, relOrAbs);
 }
 
+function getHistoryPath() {
+  if (process.env.PROVEDEAD_HISTORY_PATH) {
+    return resolve(process.env.PROVEDEAD_HISTORY_PATH);
+  }
+  return resolve(homedir(), '.provedead', 'history.jsonl');
+}
+
 function loadSession(repoRoot) {
   const sessionPath = getSessionPath(repoRoot);
   if (!existsSync(sessionPath)) {
-    fail('No active provedead session. Run `init --verify "<cmd>"` first.');
+    fail('No active provedead session. Run `init` first.');
   }
   return JSON.parse(readFileSync(sessionPath, 'utf8'));
 }
@@ -129,6 +156,128 @@ function removeSession(repoRoot) {
   if (existsSync(sessionPath)) {
     rmSync(sessionPath, { force: true });
   }
+}
+
+function readJsonSafe(filePath) {
+  if (!existsSync(filePath)) return null;
+  try {
+    // Strip basic JSONC comments if present (e.g. tsconfig.json)
+    const raw = readFileSync(filePath, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function loadProjectConfig(repoRoot) {
+  const configPath = resolve(repoRoot, '.provedead.json');
+  if (!existsSync(configPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+    return {
+      path: configPath,
+      verify: typeof parsed.verify === 'string' ? parsed.verify.trim() : null,
+      clean: Array.isArray(parsed.clean) ? parsed.clean.map(String) : parseListFlag(parsed.clean),
+      protect: Array.isArray(parsed.protect) ? parsed.protect.map(String) : parseListFlag(parsed.protect)
+    };
+  } catch (err) {
+    fail(`Invalid JSON in .provedead.json: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function detectProjectSettings(repoRoot) {
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  let verify = null;
+  const clean = [];
+  let ecosystem = 'unknown';
+
+  const pkg = readJsonSafe(resolve(repoRoot, 'package.json'));
+  if (pkg) {
+    ecosystem = 'js-ts';
+    const scripts = pkg.scripts ?? {};
+    const hasRealTest =
+      typeof scripts.test === 'string' &&
+      scripts.test.trim() &&
+      !/no test specified/i.test(scripts.test);
+
+    if (typeof scripts.verify === 'string' && scripts.verify.trim()) {
+      verify = `${npmCmd} run verify`;
+    } else if (scripts.build && hasRealTest) {
+      verify = `${npmCmd} run build && ${npmCmd} test`;
+    } else if (scripts.typecheck && hasRealTest) {
+      verify = `${npmCmd} run typecheck && ${npmCmd} test`;
+    } else if (hasRealTest) {
+      verify = `${npmCmd} test`;
+    } else if (scripts.build) {
+      verify = `${npmCmd} run build`;
+    } else if (scripts.typecheck) {
+      verify = `${npmCmd} run typecheck`;
+    }
+
+    const tsconfig = readJsonSafe(resolve(repoRoot, 'tsconfig.json'));
+    const outDir = tsconfig?.compilerOptions?.outDir;
+    if (typeof outDir === 'string' && outDir.trim()) {
+      const norm = outDir.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+      if (norm && norm !== '.' && !norm.startsWith('..')) {
+        const tracked = git(['ls-files', '--', norm], repoRoot);
+        if (tracked.length === 0) {
+          clean.push(norm);
+        }
+      }
+    }
+  } else if (existsSync(resolve(repoRoot, 'go.mod'))) {
+    ecosystem = 'go';
+    verify = 'go test ./...';
+  } else if (existsSync(resolve(repoRoot, 'Cargo.toml'))) {
+    ecosystem = 'rust';
+    verify = 'cargo test';
+  } else if (
+    existsSync(resolve(repoRoot, 'pyproject.toml')) ||
+    existsSync(resolve(repoRoot, 'pytest.ini'))
+  ) {
+    ecosystem = 'python';
+    verify = 'pytest';
+  }
+
+  return { ecosystem, verify, clean };
+}
+
+function resolveEffectiveSettings(repoRoot, flags) {
+  const fileCfg = loadProjectConfig(repoRoot);
+  const auto = detectProjectSettings(repoRoot);
+
+  const flagVerify = typeof flags.verify === 'string' ? flags.verify.trim() : null;
+  const flagClean = parseListFlag(flags.clean);
+  const flagProtect = parseListFlag(flags.protect);
+
+  const verify = flagVerify || fileCfg?.verify || auto.verify;
+  const verifySource = flagVerify
+    ? 'flag'
+    : fileCfg?.verify
+      ? '.provedead.json'
+      : auto.verify
+        ? 'auto-detected'
+        : 'none';
+
+  const cleanRaw =
+    flagClean.length > 0
+      ? flagClean
+      : fileCfg?.clean?.length
+        ? fileCfg.clean
+        : auto.clean;
+
+  const protect = Array.from(new Set([...(fileCfg?.protect ?? []), ...flagProtect]));
+
+  return {
+    ecosystem: auto.ecosystem,
+    verify,
+    verifySource,
+    cleanRaw,
+    protect,
+    configFound: Boolean(fileCfg)
+  };
 }
 
 function runShellCommand(command, cwd) {
@@ -157,7 +306,6 @@ function unquoteGitPath(p) {
 }
 
 function getWorkingTreeFiles(repoRoot) {
-  // Preserve leading whitespace in porcelain v1 (column 0 space = unstaged change).
   const porcelain = execFileSync('git', ['status', '--porcelain=v1', '-uall'], {
     cwd: repoRoot,
     encoding: 'utf8',
@@ -182,7 +330,7 @@ function getWorkingTreeFiles(repoRoot) {
 function validateCleanDirs(repoRoot, rawDirs) {
   const normalized = [];
   for (const raw of rawDirs) {
-    const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
     if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '.git' || cleaned.startsWith('.git/')) {
       fail(`Refusing unsafe --clean directory: "${raw}".`);
     }
@@ -191,7 +339,6 @@ function validateCleanDirs(repoRoot, rawDirs) {
     if (!rel || rel.startsWith('..') || rel === '.git' || rel.startsWith('.git/')) {
       fail(`Refusing --clean path outside repository root: "${raw}".`);
     }
-    // Safety invariant: never wipe a directory containing git-tracked files.
     const tracked = git(['ls-files', '--', rel], repoRoot);
     if (tracked.length > 0) {
       fail(
@@ -311,6 +458,287 @@ function undoCommandsFor(session) {
   return [`git checkout ${target}`, `git branch -D ${session.cutBranch}`];
 }
 
+function appendHistoryEntry(repoRoot, session, totalLoc) {
+  const historyPath = getHistoryPath();
+  mkdirSync(dirname(historyPath), { recursive: true });
+  const entry = {
+    version: VERSION,
+    finishedAt: new Date().toISOString(),
+    startedAt: session.startedAt,
+    project: basename(repoRoot),
+    repoRoot,
+    baseBranch: session.baseBranch ?? '(detached)',
+    cutBranch: session.cutBranch,
+    baseSha: session.baseSha,
+    headSha: session.lastSha,
+    verifyCmd: session.verifyCmd,
+    loc: totalLoc,
+    cutsCount: session.cuts.length,
+    revertedCount: session.reverted.length,
+    blockedCount: session.blocked.length,
+    skippedCount: session.skipped.length,
+    cuts: session.cuts.map((c) => ({
+      sha: c.sha,
+      target: c.target,
+      reason: c.reason,
+      loc: c.loc,
+      verifyDurationMs: c.verifyDurationMs
+    })),
+    reverted: session.reverted.map((r) => ({ target: r.target, exitCode: r.exitCode })),
+    blocked: session.blocked.map((b) => ({ target: b.target, violations: b.violations })),
+    skipped: session.skipped.map((s) => ({ target: s.target, reason: s.reason })),
+    undoCommands: undoCommandsFor(session)
+  };
+  appendFileSync(historyPath, `${JSON.stringify(entry)}\n`, 'utf8');
+  return historyPath;
+}
+
+// --- Read-only `scan` helper (local binaries only, zero edits) ---
+
+function collectTextFiles(dir, exts, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir)) {
+    if (name === 'node_modules' || name === '.git' || name === 'dist' || name === 'build' || name === '.next') {
+      continue;
+    }
+    const full = join(dir, name);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      collectTextFiles(full, exts, out);
+    } else if (exts.some((ext) => name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function findLocalBin(scanRoot, repoRoot, name) {
+  const ext = process.platform === 'win32' ? '.cmd' : '';
+  const localPath = resolve(scanRoot, 'node_modules', '.bin', `${name}${ext}`);
+  if (existsSync(localPath)) return localPath;
+  const rootPath = resolve(repoRoot, 'node_modules', '.bin', `${name}${ext}`);
+  return existsSync(rootPath) ? rootPath : null;
+}
+
+function stripAnsi(str) {
+  // eslint-disable-next-line no-control-regex
+  return str.replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+function detectTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonText) {
+  const hints = [];
+  const norm = filePath.replace(/\\/g, '/');
+  const stem = basename(norm).replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
+  const dir = dirname(norm);
+
+  if (pkgRaw && new RegExp(`["'/]${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\.[a-z]+)?["']`).test(pkgRaw)) {
+    hints.push('Referenced in package.json (possible exports/bin/main/scripts entrypoint)');
+  }
+  if (configJsonText && new RegExp(`["']${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`).test(configJsonText)) {
+    hints.push('Filename stem appears in config/*.json (possible config-driven dispatch)');
+  }
+  if (/(^|\/)(page|layout|template|loading|error|global-error|not-found|route|default|middleware|proxy|instrumentation|sitemap|robots)\.[^/]+$/i.test(norm)) {
+    hints.push('Matches framework file-convention entrypoint (Next.js/App Router)');
+  }
+
+  for (const rec of srcRecords) {
+    if (rec.rel === norm) continue;
+    // Match exact Worker URL targets
+    const workerMatches = rec.content.matchAll(/new\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"`]([^'"`]+)['"`]/g);
+    for (const m of workerMatches) {
+      if (m[1].includes(stem)) {
+        hints.push(`Referenced via new Worker(new URL('${m[1]}')) in ${rec.rel}`);
+      }
+    }
+    // Match dynamic template import() scoped to the caller's directory or path prefix
+    const dynMatches = rec.content.matchAll(/import\s*\(\s*`([^`]*\$\{[^}]+\}[^`]*)`\s*\)/g);
+    for (const m of dynMatches) {
+      const tpl = m[1];
+      const callerDir = dirname(rec.rel);
+      const targetDir = tpl.startsWith('./')
+        ? callerDir
+        : resolve(scanRoot, callerDir, dirname(tpl.replace(/\$\{[^}]+\}/g, 'x')));
+      const normTargetDir = targetDir.startsWith(scanRoot)
+        ? relative(scanRoot, targetDir).replace(/\\/g, '/')
+        : targetDir.replace(/\\/g, '/');
+      if (normTargetDir === dir || tpl.includes(`/${basename(dir)}/`)) {
+        hints.push(`Dynamic template import(\`${tpl}\`) in ${rec.rel} targets ${dir}/`);
+      }
+    }
+    if (/import\.meta\.glob|require\.context/.test(rec.content)) {
+      hints.push(`Caller ${rec.rel} uses import.meta.glob or require.context`);
+    }
+  }
+  return Array.from(new Set(hints));
+}
+
+function cmdScan(flags) {
+  const repoRoot = getRepoRoot();
+  const cwd = process.cwd();
+  const scanRoot =
+    existsSync(resolve(cwd, 'package.json')) ||
+    existsSync(resolve(cwd, 'pyproject.toml')) ||
+    existsSync(resolve(cwd, 'go.mod')) ||
+    existsSync(resolve(cwd, 'Cargo.toml'))
+      ? cwd
+      : repoRoot;
+  const settings = resolveEffectiveSettings(scanRoot, flags);
+
+  const pkgPath = resolve(scanRoot, 'package.json');
+  const pkgRaw = existsSync(pkgPath) ? readFileSync(pkgPath, 'utf8') : '';
+  const configFiles = collectTextFiles(resolve(scanRoot, 'config'), ['.json', '.yaml', '.yml']);
+  const configText = configFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
+  const srcFiles = collectTextFiles(resolve(scanRoot, 'src'), ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']);
+  const srcRecords = srcFiles.map((f) => ({
+    abs: f,
+    rel: relative(scanRoot, f).replace(/\\/g, '/'),
+    content: readFileSync(f, 'utf8')
+  }));
+  const corpusText = srcRecords.map((r) => r.content).join('\n');
+
+  const analyzers = { knip: null, eslint: null };
+  const fileCandidates = [];
+  const exportCandidates = [];
+  const lintFindings = [];
+
+  const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
+  if (knipBin) {
+    const res = runShellCommand(`"${knipBin}" --reporter json`, scanRoot);
+    analyzers.knip = { available: true, exitCode: res.status };
+    try {
+      const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
+      for (const f of parsed.files ?? []) {
+        const hints = detectTrapHints(scanRoot, f, srcRecords, pkgRaw, configText);
+        fileCandidates.push({
+          file: f,
+          classification: hints.length > 0 ? 'likely-trap' : 'candidate-dead',
+          hints
+        });
+      }
+      for (const issue of parsed.issues ?? []) {
+        for (const exp of issue.exports ?? []) {
+          const dynamicLookup = new RegExp(`\\[[^\\]]*\\$\\{|\\[[^\\]]*\\+`).test(corpusText);
+          exportCandidates.push({
+            file: issue.file,
+            name: exp.name,
+            line: exp.line,
+            kind: 'export',
+            classification: dynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
+            hints: dynamicLookup ? ['Repo contains computed bracket property lookups'] : []
+          });
+        }
+      }
+    } catch {
+      analyzers.knip.parseError = true;
+    }
+  } else {
+    analyzers.knip = { available: false };
+  }
+
+  const eslintBin = findLocalBin(scanRoot, repoRoot, 'eslint');
+  if (eslintBin && existsSync(resolve(scanRoot, 'src'))) {
+    const res = runShellCommand(`"${eslintBin}" src --format json`, scanRoot);
+    analyzers.eslint = { available: true, exitCode: res.status };
+    try {
+      const parsed = JSON.parse(res.stdout || '[]');
+      for (const fileRes of parsed) {
+        const rel = relative(scanRoot, fileRes.filePath).replace(/\\/g, '/');
+        for (const msg of fileRes.messages ?? []) {
+          if (
+            msg.ruleId === '@typescript-eslint/no-unused-vars' ||
+            msg.ruleId === 'no-unused-vars' ||
+            msg.ruleId === 'no-unreachable'
+          ) {
+            const srcLine = (readFileSync(fileRes.filePath, 'utf8').split(/\r?\n/)[msg.line - 1] ?? '').trim();
+            const hints = [];
+            if (/\bawait\b|\w+\s*\(/.test(srcLine) && msg.ruleId !== 'no-unreachable') {
+              hints.push('Assigned from function/await call — check for side effects before deleting statement');
+            }
+            if (/error|middleware|handler/i.test(rel) && /defined but never used/i.test(msg.message)) {
+              hints.push('Check function arity (e.g. 4-arg Express error handler) — prefix with _ instead of removing');
+            }
+            lintFindings.push({
+              file: rel,
+              line: msg.line,
+              rule: msg.ruleId,
+              message: msg.message,
+              source: srcLine,
+              hints
+            });
+          }
+        }
+      }
+    } catch {
+      analyzers.eslint.parseError = true;
+    }
+  } else {
+    analyzers.eslint = { available: false };
+  }
+
+  const report = {
+    version: VERSION,
+    repoRoot,
+    scanRoot,
+    ecosystem: settings.ecosystem,
+    detected: {
+      verify: settings.verify,
+      verifySource: settings.verifySource,
+      cleanDirs: settings.cleanRaw,
+      extraProtects: settings.protect,
+      configFound: settings.configFound
+    },
+    analyzers,
+    summary: {
+      candidateDeadFiles: fileCandidates.filter((c) => c.classification === 'candidate-dead').length,
+      likelyTrapFiles: fileCandidates.filter((c) => c.classification === 'likely-trap').length,
+      exportCandidates: exportCandidates.length,
+      lintFindings: lintFindings.length
+    },
+    fileCandidates,
+    exportCandidates,
+    lintFindings
+  };
+
+  if (flags.json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+
+  const lines = [
+    `PROVEDEAD SCAN (read-only) — ${basename(scanRoot)}`,
+    '────────────────────────────────────────────────────────────',
+    `Verify:    ${settings.verify ?? '(none detected — pass --verify)'} [${settings.verifySource}]`,
+    `Clean:     ${settings.cleanRaw.length ? settings.cleanRaw.join(', ') : '(none)'}`,
+    `Analyzers: knip=${analyzers.knip.available ? 'local' : 'not installed'}, eslint=${analyzers.eslint.available ? 'local' : 'not installed'}`,
+    `Summary:   ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export(s), ${report.summary.lintFindings} lint finding(s)`
+  ];
+
+  if (fileCandidates.length) {
+    lines.push('', 'File Candidates:');
+    for (const c of fileCandidates) {
+      const tag = c.classification === 'likely-trap' ? '[TRAP?]' : '[DEAD?]';
+      const detail = c.hints.length ? ` — ${c.hints.join('; ')}` : '';
+      lines.push(`  ${tag} ${c.file}${detail}`);
+    }
+  }
+  if (exportCandidates.length) {
+    lines.push('', 'Export Candidates:');
+    for (const e of exportCandidates) {
+      const detail = e.hints.length ? ` — ${e.hints.join('; ')}` : '';
+      lines.push(`  - ${e.file}:${e.line} ${e.name}${detail}`);
+    }
+  }
+  if (lintFindings.length) {
+    lines.push('', 'Lint Findings (unused/unreachable):');
+    for (const l of lintFindings) {
+      const detail = l.hints.length ? ` — HINT: ${l.hints.join('; ')}` : '';
+      lines.push(`  - ${l.file}:${l.line} [${l.rule}] ${l.message}${detail}`);
+    }
+  }
+  lines.push('', 'Next: run `node provedead.mjs init` to start an isolated cleanup branch.');
+  console.log(lines.join('\n'));
+}
+
 function cmdInit(flags) {
   const repoRoot = getRepoRoot();
   const sessionPath = getSessionPath(repoRoot);
@@ -318,9 +746,12 @@ function cmdInit(flags) {
     fail('A provedead session is already active. Run `receipt --close` or `abort` first.');
   }
 
-  const verifyCmd = flags.verify;
+  const settings = resolveEffectiveSettings(repoRoot, flags);
+  const verifyCmd = settings.verify;
   if (!verifyCmd || typeof verifyCmd !== 'string' || !verifyCmd.trim()) {
-    fail('Missing required --verify "<command>" (e.g. --verify "npm run verify").');
+    fail(
+      'Could not auto-detect a verification command. Add `.provedead.json` or pass `--verify "<cmd>"`.'
+    );
   }
   if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(verifyCmd))) {
     fail(`Refusing trivial verification command: "${verifyCmd}". Provide a real build/test command.`);
@@ -333,8 +764,8 @@ function cmdInit(flags) {
     );
   }
 
-  const cleanDirs = validateCleanDirs(repoRoot, parseListFlag(flags.clean));
-  const extraProtects = parseListFlag(flags.protect);
+  const cleanDirs = validateCleanDirs(repoRoot, settings.cleanRaw);
+  const extraProtects = settings.protect;
 
   const baseBranchRaw = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
   const baseDetached = baseBranchRaw === 'HEAD';
@@ -376,6 +807,7 @@ function cmdInit(flags) {
     cutBranch,
     lastSha: baseSha,
     verifyCmd,
+    verifySource: settings.verifySource,
     cleanDirs,
     extraProtects,
     startedAt: new Date().toISOString(),
@@ -397,6 +829,7 @@ function cmdInit(flags) {
         baseSha,
         cutBranch,
         verifyCmd,
+        verifySource: settings.verifySource,
         cleanDirs,
         extraProtects,
         baselinePassed: true,
@@ -568,6 +1001,7 @@ function cmdStatus() {
         baseBranch: session.baseBranch ?? '(detached)',
         baseSha: session.baseSha,
         lastSha: session.lastSha,
+        verifyCmd: session.verifyCmd,
         cleanDirs: session.cleanDirs ?? [],
         extraProtects: session.extraProtects ?? [],
         cuts: session.cuts.length,
@@ -596,6 +1030,10 @@ function cmdReceipt(flags) {
 
   const totalLoc = getNumstat(repoRoot, session.baseSha, session.lastSha);
   const undoCommands = undoCommandsFor(session);
+  let historyPath = null;
+  if (flags.close && !flags['no-history']) {
+    historyPath = appendHistoryEntry(repoRoot, session, totalLoc);
+  }
 
   if (flags.json) {
     console.log(
@@ -614,7 +1052,8 @@ function cmdReceipt(flags) {
           blocked: session.blocked,
           skipped: session.skipped,
           undoCommands,
-          undoCmd: undoCommands.join(' && ')
+          undoCmd: undoCommands.join(' && '),
+          historyPath
         },
         null,
         2
@@ -665,10 +1104,24 @@ function cmdReceipt(flags) {
   }
 
   lines.push('', 'Undo all:', `  ${undoCommands[0]}`, `  ${undoCommands[1]}`);
+  if (historyPath) {
+    lines.push('', `Logged to: ${historyPath} (run \`node provedead.mjs board\` to view dashboard)`);
+  }
   console.log(lines.join('\n'));
   if (flags.close) {
     removeSession(repoRoot);
   }
+}
+
+function cmdBoard(restArgs) {
+  const boardScript = resolve(__dirname, 'board.mjs');
+  if (!existsSync(boardScript)) {
+    fail(`Missing board generator script at ${boardScript}`);
+  }
+  const res = spawnSync(process.execPath, [boardScript, ...restArgs], {
+    stdio: 'inherit'
+  });
+  process.exit(res.status ?? 0);
 }
 
 function cmdAbort() {
@@ -724,6 +1177,10 @@ if (first === '-v' || first === '--version' || first === 'version') {
 }
 
 const [cmd, ...rest] = argv;
+if (cmd === 'board') {
+  cmdBoard(rest);
+}
+
 const flags = parseFlags(rest);
 if (flags.help) {
   console.log(HELP_TEXT);
@@ -735,6 +1192,9 @@ if (flags.version) {
 }
 
 switch (cmd) {
+  case 'scan':
+    cmdScan(flags);
+    break;
   case 'init':
     cmdInit(flags);
     break;

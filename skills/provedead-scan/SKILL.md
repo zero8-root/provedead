@@ -27,7 +27,7 @@ Strictly read-only dead-code triage. Do **not** edit, delete, stage, commit, or 
 
 1. **Inspect project metadata:** Check `package.json` (`main`, `exports`, `bin`, `scripts`), `tsconfig.json` (`declaration`), or equivalent (`pyproject.toml`, `go.mod`, `Cargo.toml`).
 2. **Run local read-only analyzers:**
-   - JS/TS: `npm run knip`, `npm run lint`, `npm run typecheck` (whichever exist locally).
+   - JS/TS: run `node ../provedead/scripts/provedead.mjs scan` (uses local `knip`/`eslint` + trap pre-screening and never modifies files) plus `npm run typecheck` if configured.
    - Python: `ruff check`, `vulture` (if installed).
    - Go: `go vet ./...`, `deadcode ./...` (if installed).
    - Rust: `cargo check --all-targets`.

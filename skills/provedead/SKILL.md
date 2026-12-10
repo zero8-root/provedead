@@ -33,26 +33,29 @@ description: >-
 
 ### Step 1 — Read-Only Scan & Triage
 
-1. Check project scripts/manifests and run locally installed static analyzers (`knip`, `eslint`, `tsc` for JS/TS; `ruff`/`vulture` for Python; `go vet`/`deadcode` for Go; `cargo check`/`clippy` for Rust).
-2. Before marking any analyzer finding as **Safe to Cut**, verify all four checks (load [references/never-touch.md](./references/never-touch.md), [references/lang-js-ts.md](./references/lang-js-ts.md), or [references/lang-python-go-rust.md](./references/lang-python-go-rust.md) as needed):
+1. Run the built-in read-only scanner first (uses local binaries only, detects `verify`/`clean` from `.provedead.json` or `package.json`/`tsconfig.json`, and pre-screens runtime traps):
+   ```bash
+   node <path-to-this-skill>/scripts/provedead.mjs scan
+   ```
+   *(For Python/Go/Rust repos without local JS analyzers, run local `ruff`/`vulture`, `go vet`/`deadcode`, or `cargo check` instead.)*
+2. Before marking any finding as **Safe to Cut**, verify all four checks (load [references/never-touch.md](./references/never-touch.md), [references/lang-js-ts.md](./references/lang-js-ts.md), or [references/lang-python-go-rust.md](./references/lang-python-go-rust.md) as needed):
    - **Reachability:** Unreachable from every entrypoint (`main`, `exports`, `bin`, framework conventions, scripts). Isolated mutual cycles (`A <-> B`) with no live entry are dead.
    - **Dynamic & indirect references:** Not loaded via template `import(\`...\`)`, `new Worker(new URL(...))`, `import.meta.glob`, `require.context`, JSON/YAML config strings, or bracket property lookup (`registry[key]`).
    - **Runtime contracts & side effects:** Not imported solely for module side effects (`import './boot.js'`), not a signature whose parameter count matters at runtime (e.g., 4-arg error middleware `fn.length === 4`), and not a side-effectful call assigned to an unused variable (`const x = await save()` → drop `const x =`, keep `await save()`).
    - **Public API & declaration types:** Not part of package `exports` or referenced in emitted `.d.ts` signatures (`declaration: true`).
-3. Present a concise triage table (`Cut` vs `Keep — False Positive` vs `Advisory Only`) plus the proposed `--verify` command, and ask:
-   `Run provedead on a new branch with --verify "<cmd>"? [y/n]`
-   *(Skip the confirmation pause only if the user explicitly asked to execute cuts and specified or approved the verify command.)*
+3. Present a concise triage table (`Cut` vs `Keep — False Positive` vs `Advisory Only`) plus the detected verify command, and ask:
+   `Start provedead on a new branch using "<detected-verify-cmd>"? [y/n]`
+   *(Skip the confirmation pause only if the user explicitly asked to execute cuts and approved the verify command.)*
 
 ### Step 2 — Initialize Harness
 
-Run from anywhere inside the repository:
+Run from anywhere inside the repository (no flags required when `.provedead.json` or auto-detection finds the verify command):
 
 ```bash
-node <path-to-this-skill>/scripts/provedead.mjs init \
-  --verify "<verify-cmd>" \
-  [--clean "<untracked-build-dir>"] \
-  [--protect "<extra-protected-path>"]
+node <path-to-this-skill>/scripts/provedead.mjs init
 ```
+
+*(Optional overrides if needed: `--verify "<cmd>"`, `--clean "<untracked-build-dir>"`, `--protect "<extra-path>"`.)*
 
 - Refuses dirty working trees and failing baselines automatically.
 - Records exact `BASE_BRANCH` / `BASE_SHA` and checks out `provedead/cut-<timestamp>`.

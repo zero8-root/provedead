@@ -52,22 +52,27 @@ Copy those folders into `.claude/skills/` (project-scoped) or `~/.claude/skills/
 ### Cursor
 Copy those folders into `.cursor/skills/` or `.agents/skills/`, or reference `AGENTS.md` from your project rules.
 
-## 3. Standalone Harness Usage (Without Any AI Agent)
+## 3. Standalone Harness Usage (Zero Flags Needed)
 
-You can also run the deterministic git/verification harness directly from any repository:
+You can run the deterministic harness directly from any repository without an AI agent. `init` automatically reads `.provedead.json` or detects your verify command and untracked build folder (`tsconfig.json` `outDir`):
 
 ```bash
-# 1. Start isolated session on a clean repo (optionally wipe untracked build dir before every verify)
-node /path/to/provedead/skills/provedead/scripts/provedead.mjs init \
-  --verify "npm run verify" \
-  --clean "dist" \
-  --protect "src/billing"
+# 1. Read-only scan + trap pre-screen
+node /path/to/provedead/skills/provedead/scripts/provedead.mjs scan
 
-# 2. Delete or edit one dead-code target, then verify & commit atomically
+# 2. Start isolated session on a clean repo (auto-detects verify & clean dir)
+node /path/to/provedead/skills/provedead/scripts/provedead.mjs init
+
+# 3. Delete or edit one dead-code target, then verify & commit atomically
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs commit-cut \
   --target "src/utils/date-format.ts" \
   --reason "Unreachable from all package entrypoints"
 
-# 3. Print receipt from real git stats and close session
+# 4. Print receipt from real git stats, close session, and log to ~/.provedead/history.jsonl
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs receipt --close
+
+# 5. Open your local dark-mode dashboard
+node /path/to/provedead/skills/provedead/scripts/provedead.mjs board
 ```
+
+Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"` (or save them once in `.provedead.json`).

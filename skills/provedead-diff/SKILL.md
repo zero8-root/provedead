@@ -47,9 +47,9 @@ Scopes dead-code triage strictly to files touched in the current feature branch 
 
 ### Step 3 — Execute Cuts (Only When Tree Is Clean & User Approves)
 
-1. Confirm `--verify "<cmd>"` (and `--clean "<build-dir>"` if applicable) with the user.
+1. Confirm the auto-detected verify command (from `../provedead/scripts/provedead.mjs scan`) with the user.
 2. Run the harness script located in the sibling `provedead` skill (`../provedead/scripts/provedead.mjs`):
-   - `init --verify "<cmd>" [--clean "<dir>"]` (branches off your current feature branch)
+   - `init` (auto-detects `verify` and untracked `clean` dir from `.provedead.json` or project files; branches off your current feature branch)
    - For each diff-scoped cut: edit 1 target → `commit-cut --target "<target>" --reason "<evidence>"`
    - Log kept false positives with `skip`
    - Print verbatim output of `receipt --close`

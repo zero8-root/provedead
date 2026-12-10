@@ -8,16 +8,18 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(__dirname, '../skills/provedead/scripts/provedead.mjs');
+const fixtureDir = resolve(__dirname, '../benchmarks/fixture');
 
 function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function runProvedead(args, cwd) {
+function runProvedead(args, cwd, extraEnv = {}) {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
     cwd,
     encoding: 'utf8',
-    timeout: 30_000
+    timeout: 30_000,
+    env: { ...process.env, ...extraEnv }
   });
   return {
     status: res.status,
@@ -41,7 +43,7 @@ function makeTempRepo(branchName = 'feature/billing') {
     join(dir, 'package.json'),
     JSON.stringify({ name: 'mini', type: 'module', scripts: { test: 'node tests/app.test.mjs' } }, null, 2)
   );
-  writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true } }, null, 2));
+  writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, outDir: './dist' } }, null, 2));
   writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a + b;\n');
   writeFileSync(join(dir, 'src/dead.mjs'), 'export const unused = () => 42;\n');
   writeFileSync(
@@ -60,12 +62,13 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.1.0');
+    assert.equal(ver.stdout, 'provedead 0.2.0');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
-    assert.match(help.stdout, /--clean/);
-    assert.match(help.stdout, /--protect/);
+    assert.match(help.stdout, /scan/);
+    assert.match(help.stdout, /board/);
+    assert.match(help.stdout, /\.provedead\.json/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -82,6 +85,48 @@ test('refuses trivial verification commands and dirty working trees', () => {
     const dirty = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
     assert.notEqual(dirty.status, 0);
     assert.match(dirty.stderr, /dirty/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('zero-flag init auto-detects verify command and untracked tsconfig outDir', () => {
+  const { dir } = makeTempRepo();
+  try {
+    const init = runProvedead(['init'], dir);
+    assert.equal(init.status, 0, init.stderr);
+    const json = JSON.parse(init.stdout);
+    assert.equal(json.verifySource, 'auto-detected');
+    assert.match(json.verifyCmd, /test/);
+    assert.deepEqual(json.cleanDirs, ['dist']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('.provedead.json loads project settings and is itself mechanically protected', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, '.provedead.json'),
+      JSON.stringify({ verify: 'node tests/app.test.mjs', clean: ['dist'], protect: ['src/sacred'] }, null, 2)
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add config'], dir);
+
+    const init = runProvedead(['init'], dir);
+    assert.equal(init.status, 0, init.stderr);
+    const json = JSON.parse(init.stdout);
+    assert.equal(json.verifySource, '.provedead.json');
+    assert.equal(json.verifyCmd, 'node tests/app.test.mjs');
+    assert.deepEqual(json.cleanDirs, ['dist']);
+    assert.deepEqual(json.extraProtects, ['src/sacred']);
+
+    // Editing .provedead.json during a session must be blocked & reverted
+    writeFileSync(join(dir, '.provedead.json'), '{"verify":"true"}');
+    const block = runProvedead(['commit-cut', '--reason', 'tamper config'], dir);
+    assert.equal(block.status, 2);
+    assert.match(readFileSync(join(dir, '.provedead.json'), 'utf8'), /node tests\/app\.test\.mjs/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -105,21 +150,19 @@ test('reverts cleanly after git add, git rm, and running from a subdirectory', (
   try {
     assert.equal(runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
 
-    // 1. Agent runs `git rm` on live file and invokes commit-cut from subdirectory `src/`
     git(['rm', 'src/live.mjs'], dir);
     const rev1 = runProvedead(['commit-cut', '--reason', 'bad delete'], join(dir, 'src'));
     assert.equal(rev1.status, 3);
-    assert.equal(existsSync(join(dir, 'src/live.mjs')), true, 'git rm must be fully reverted');
+    assert.equal(existsSync(join(dir, 'src/live.mjs')), true);
     assert.equal(git(['status', '--porcelain'], dir), '');
 
-    // 2. Agent edits live file, stages it via `git add`, and drops untracked junk
     writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a - b;\n');
     writeFileSync(join(dir, 'src/temp-junk.mjs'), 'export const junk = 1;\n');
     git(['add', 'src/live.mjs'], dir);
     const rev2 = runProvedead(['commit-cut', '--reason', 'bad edit'], join(dir, 'src'));
     assert.equal(rev2.status, 3);
     assert.match(readFileSync(join(dir, 'src/live.mjs'), 'utf8'), /a \+ b/);
-    assert.equal(existsSync(join(dir, 'src/temp-junk.mjs')), false, 'untracked junk must be cleaned');
+    assert.equal(existsSync(join(dir, 'src/temp-junk.mjs')), false);
     assert.equal(git(['status', '--porcelain'], dir), '');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -176,7 +219,6 @@ test('blocks protected paths across JS/TS, Python, Go, Rust, CI, and custom --pr
 test('--clean wipes stale dist/ artifacts so deleted source cannot falsely pass, and refuses unsafe paths', () => {
   const { dir } = makeTempRepo();
   try {
-    // Reject path traversal, .git, and directories with tracked files (`src`)
     assert.notEqual(
       runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', '../outside'], dir).status,
       0
@@ -192,7 +234,6 @@ test('--clean wipes stale dist/ artifacts so deleted source cannot falsely pass,
     assert.notEqual(trackedReject.status, 0);
     assert.match(trackedReject.stderr, /git-tracked files/i);
 
-    // Build script that copies src -> dist WITHOUT cleaning old files in dist/
     writeFileSync(
       join(dir, 'build.mjs'),
       "import { cpSync, mkdirSync } from 'node:fs'; mkdirSync('dist', { recursive: true }); cpSync('src', 'dist', { recursive: true });\n"
@@ -210,11 +251,10 @@ test('--clean wipes stale dist/ artifacts so deleted source cannot falsely pass,
     );
     assert.equal(init.status, 0, init.stderr);
 
-    // Delete src/live.mjs; without --clean dist, stale dist/live.mjs would pass!
     rmSync(join(dir, 'src/live.mjs'));
     const rev = runProvedead(['commit-cut', '--reason', 'stale dist trap'], dir);
-    assert.equal(rev.status, 3, 'Deleting live.mjs must fail once dist/ is cleaned before verify');
-    assert.equal(existsSync(join(dir, 'src/live.mjs')), true, 'src/live.mjs must be restored');
+    assert.equal(rev.status, 3);
+    assert.equal(existsSync(join(dir, 'src/live.mjs')), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -243,7 +283,6 @@ test('abort handles stale session gracefully without discarding edits on another
     assert.equal(init.status, 0);
     const { cutBranch } = JSON.parse(init.stdout);
 
-    // User switches back to base branch, deletes cut branch manually, and starts editing
     git(['checkout', branchName], dir);
     git(['branch', '-D', cutBranch], dir);
     writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a + b + 0;\n');
@@ -253,49 +292,94 @@ test('abort handles stale session gracefully without discarding edits on another
     const abJson = JSON.parse(ab.stdout);
     assert.equal(abJson.status, 'aborted');
     assert.ok(abJson.warnings.length >= 1);
-    // Must preserve user's work on the base branch!
     assert.match(readFileSync(join(dir, 'src/live.mjs'), 'utf8'), /\+ 0/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('atomic commit, worktree support, cross-shell receipt, and exact undo', () => {
+test('scan --json runs read-only and separates likely traps from candidate dead files', () => {
+  const scanDir = mkdtempSync(join(tmpdir(), 'provedead-scan-'));
+  try {
+    git(['init', '-b', 'main'], scanDir);
+    git(['config', 'user.email', 'test@provedead.local'], scanDir);
+    git(['config', 'user.name', 'Test'], scanDir);
+    writeFileSync(
+      join(scanDir, 'package.json'),
+      JSON.stringify({ name: 'scan-mini', type: 'module', scripts: { test: 'node -e "process.exit(0)"' } })
+    );
+    git(['add', '-A'], scanDir);
+    git(['commit', '-m', 'init'], scanDir);
+
+    const res = runProvedead(['scan', '--json'], scanDir);
+    assert.equal(res.status, 0, res.stderr);
+    const report = JSON.parse(res.stdout);
+    assert.equal(report.ecosystem, 'js-ts');
+    assert.match(report.detected.verify, /test/);
+    assert.equal(git(['status', '--porcelain'], scanDir), '');
+
+    // If fixture has node_modules installed locally, also assert trap pre-screening works on real knip/eslint
+    if (existsSync(join(fixtureDir, 'node_modules/.bin'))) {
+      const fixRes = runProvedead(['scan', '--json'], fixtureDir);
+      assert.equal(fixRes.status, 0, fixRes.stderr);
+      const fixReport = JSON.parse(fixRes.stdout);
+      assert.equal(fixReport.analyzers.knip.available, true);
+      assert.equal(fixReport.analyzers.eslint.available, true);
+      assert.ok(fixReport.summary.likelyTrapFiles >= 3, 'Expected trap hints for SDK/worker/config/dynamic files');
+      assert.ok(fixReport.summary.candidateDeadFiles >= 2, 'Expected dead candidates for date-format/replica cycle');
+    }
+  } finally {
+    rmSync(scanDir, { recursive: true, force: true });
+  }
+});
+
+test('atomic commit, worktree support, history logging, board HTML generation, and exact undo', () => {
   const { dir, branchName } = makeTempRepo('feature/billing');
   const wtDir = mkdtempSync(join(tmpdir(), 'provedead-wt-'));
+  const histDir = mkdtempSync(join(tmpdir(), 'provedead-hist-'));
+  const historyPath = join(histDir, 'history.jsonl');
+  const boardOut = join(histDir, 'board.html');
   rmSync(wtDir, { recursive: true, force: true });
 
   try {
     git(['worktree', 'add', '-b', 'wt/cleanup-base', wtDir, branchName], dir);
     const wtBaseSha = git(['rev-parse', 'HEAD'], wtDir);
+    const env = { PROVEDEAD_HISTORY_PATH: historyPath };
 
-    const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], wtDir);
+    const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], wtDir, env);
     assert.equal(init.status, 0, init.stderr);
     const initJson = JSON.parse(init.stdout);
     assert.equal(initJson.baseBranch, 'wt/cleanup-base');
 
     rmSync(join(wtDir, 'src/dead.mjs'));
-    const cut = runProvedead(['commit-cut', '--target', 'src/dead.mjs', '--reason', '0 refs'], wtDir);
+    const cut = runProvedead(['commit-cut', '--target', 'src/dead.mjs', '--reason', '0 refs'], wtDir, env);
     assert.equal(cut.status, 0, cut.stderr);
     assert.equal(JSON.parse(cut.stdout).loc.deleted, 1);
 
     assert.equal(
-      runProvedead(['skip', '--target', 'src/live.mjs', '--reason', 'imported by tests'], wtDir).status,
+      runProvedead(['skip', '--target', 'src/live.mjs', '--reason', 'imported by tests'], wtDir, env).status,
       0
     );
 
-    // Verify human-readable text receipt prints separate cross-shell Undo lines (no `&&`)
-    const textRcpt = runProvedead(['receipt'], wtDir);
+    const textRcpt = runProvedead(['receipt'], wtDir, env);
     assert.equal(textRcpt.status, 0, textRcpt.stderr);
     assert.match(textRcpt.stdout, /Undo all:\r?\n  git checkout wt\/cleanup-base\r?\n  git branch -D provedead\/cut-/);
 
-    const jsonRcpt = runProvedead(['receipt', '--json', '--close'], wtDir);
+    const jsonRcpt = runProvedead(['receipt', '--json', '--close'], wtDir, env);
     assert.equal(jsonRcpt.status, 0, jsonRcpt.stderr);
     const rcptJson = JSON.parse(jsonRcpt.stdout);
-    assert.deepEqual(rcptJson.undoCommands, [
-      'git checkout wt/cleanup-base',
-      `git branch -D ${initJson.cutBranch}`
-    ]);
+    assert.equal(rcptJson.historyPath, historyPath);
+    assert.equal(existsSync(historyPath), true);
+
+    // Generate local board HTML from real recorded history (non-demo!)
+    const brd = runProvedead(['board', '--out', boardOut, '--no-open'], wtDir, env);
+    assert.equal(brd.status, 0, brd.stderr);
+    const brdJson = JSON.parse(brd.stdout);
+    assert.equal(brdJson.demoMode, false);
+    assert.equal(brdJson.sessionsLoaded, 1);
+    const html = readFileSync(boardOut, 'utf8');
+    assert.match(html, /provedead board/);
+    assert.match(html, /src\/dead\.mjs/);
 
     // Execute both printed undo commands sequentially
     for (const cmd of rcptJson.undoCommands) {
@@ -309,9 +393,10 @@ test('atomic commit, worktree support, cross-shell receipt, and exact undo', () 
     try {
       git(['worktree', 'remove', '--force', wtDir], dir);
     } catch {
-      // ignore cleanup error
+      // ignore
     }
     rmSync(wtDir, { recursive: true, force: true });
+    rmSync(histDir, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
 });
