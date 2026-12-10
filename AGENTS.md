@@ -13,4 +13,4 @@ When removing dead code, unused files, unused exports, or unused variables/impor
 5. **Never touch protected paths** (tests, snapshots, manifests/lockfiles, build/lint/framework configs, `.github/workflows/`, `Dockerfile`, `.env*`, `migrations/`).
 6. **Prove dead before cutting:** check reachability, dynamic `import()`, `new Worker(new URL(...))`, config dispatch, side-effect imports, public `exports`/`bin`, declaration types, arity-sensitive functions (`fn.length === 4`), and side-effectful calls assigned to unused variables.
 
-See [skills/provedead/SKILL.md](./skills/provedead/SKILL.md) for the full procedure.
+See [skills/provedead/SKILL.md](./skills/provedead/SKILL.md) for full-repo cleanup, [skills/provedead-scan/SKILL.md](./skills/provedead-scan/SKILL.md) for read-only audits, and [skills/provedead-diff/SKILL.md](./skills/provedead-diff/SKILL.md) for PR/branch-scoped cleanup.

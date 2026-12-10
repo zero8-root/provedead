@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.2.0-0f172a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.2.1-0f172a">
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981">
   <img alt="tests" src="https://img.shields.io/badge/tests-9%2F9%20passing-10b981">
@@ -26,10 +26,20 @@
 ## Install
 
 ```bash
-npx skills add zero8-root/provedead --skill provedead
+npx skills add zero8-root/provedead
 ```
 
-Works with **Claude Code**, **Antigravity**, **Cursor**, **Codex**, or standalone from the terminal without an AI agent. See [INSTALL.md](./INSTALL.md) for manual setup.
+Installs all 3 skills (`provedead`, `provedead-scan`, `provedead-diff`). Works with **Claude Code**, **Antigravity**, **Cursor**, **Codex**, or standalone from the terminal without an AI agent. See [INSTALL.md](./INSTALL.md) for single-skill and manual setup.
+
+### Skills & Invocation
+
+| Skill | What It Does | Claude Code / Antigravity / Cursor | OpenAI Codex |
+| :--- | :--- | :---: | :---: |
+| **`provedead`** | Full-repo scan, triage, isolated branch, atomic verified cuts & receipt | `/provedead` | `$provedead` |
+| **`provedead-scan`** | Strictly read-only audit & false-positive report (zero file/git edits) | `/provedead-scan` | `$provedead-scan` |
+| **`provedead-diff`** | PR / branch-scoped cleanup on changed files only (daily driver) | `/provedead-diff` | `$provedead-diff` |
+
+> Each agent automatically maps `name` in `SKILL.md` to its native prefix (`/` or `$`), or triggers automatically from natural prompts like *"clean up dead code with provedead"*.
 
 ---
 
