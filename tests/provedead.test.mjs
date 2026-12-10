@@ -424,7 +424,8 @@ test('refuses --clean symlink escape pointing outside the repository (critical)'
   writeFileSync(secretFile, 'important outside data\n');
 
   try {
-    writeFileSync(join(dir, '.gitignore'), 'dist/\nescape-link/\n');
+    // Omit trailing slashes so git ignores both directories and POSIX symlinks on Linux/macOS
+    writeFileSync(join(dir, '.gitignore'), 'dist\nescape-link\n');
     git(['add', '.gitignore'], dir);
     git(['commit', '-m', 'ignore link'], dir);
 
