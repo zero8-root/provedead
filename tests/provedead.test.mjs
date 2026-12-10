@@ -60,7 +60,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.2.1');
+    assert.equal(ver.stdout, 'provedead 0.1.0');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);

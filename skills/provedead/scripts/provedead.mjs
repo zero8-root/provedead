@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.2.1 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.1.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 
-const VERSION = '0.2.1';
+const VERSION = '0.1.0';
 
 const PROTECTED_PATTERNS = [
   // Tests & snapshots (JS/TS, Python, Go, Rust)
