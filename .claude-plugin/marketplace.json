@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "provedead",
+  "description": "Prove code is dead before you cut it. Zero-dependency git & verification harness + Agent Skills for evidenced, reversible dead-code cleanup.",
+  "owner": {
+    "name": "zero8-root",
+    "url": "https://github.com/zero8-root"
+  },
+  "plugins": [
+    {
+      "name": "provedead",
+      "description": "Evidence-first dead-code cleanup backed by a deterministic zero-dependency git & verification harness: read-only confidence & trap screening, isolated branch, atomic verified cuts, and 2-line rollback.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

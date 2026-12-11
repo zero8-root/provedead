@@ -1,0 +1,37 @@
+{
+  "name": "provedead",
+  "version": "0.5.1",
+  "description": "Prove code is dead before you cut it. Zero-dependency git & verification harness + Agent Skills for evidenced, reversible dead-code cleanup.",
+  "author": {
+    "name": "zero8-root",
+    "url": "https://github.com/zero8-root"
+  },
+  "homepage": "https://github.com/zero8-root/provedead",
+  "repository": "https://github.com/zero8-root/provedead",
+  "license": "MIT",
+  "keywords": [
+    "dead-code",
+    "refactoring",
+    "static-analysis",
+    "git",
+    "verification",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "provedead",
+    "shortDescription": "Prove code is dead before you cut it",
+    "longDescription": "Evidence-first dead-code cleanup backed by a deterministic zero-dependency git & verification harness: read-only confidence & trap screening, isolated branch, atomic verified commits, backup rollback, and local 0V Audit Bench.",
+    "developerName": "zero8-root",
+    "category": "Development",
+    "capabilities": ["Instructions"],
+    "websiteURL": "https://github.com/zero8-root/provedead",
+    "defaultPrompt": [
+      "Run a read-only provedead scan on this repository.",
+      "Clean up dead code in this branch diff with provedead.",
+      "Audit and safely cut verified dead code with provedead."
+    ],
+    "brandColor": "#0f172a",
+    "logo": "./assets/logo.png"
+  }
+}

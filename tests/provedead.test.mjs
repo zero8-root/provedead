@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.0');
+    assert.equal(ver.stdout, 'provedead 0.5.1');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1292,4 +1292,79 @@ test('multi-step verifySteps executes named gates sequentially and compares befo
   } finally {
     safeRm(dir);
   }
+});
+
+test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata are valid and version-synced', () => {
+  const repoRoot = resolve(__dirname, '..');
+  const readJson = (relPath) => JSON.parse(readFileSync(join(repoRoot, relPath), 'utf8'));
+
+  const pkg = readJson('package.json');
+  const claudeMarket = readJson('.claude-plugin/marketplace.json');
+  const claudePlugin = readJson('.claude-plugin/plugin.json');
+  const codexMarket = readJson('.agents/plugins/marketplace.json');
+  const codexPlugin = readJson('.codex-plugin/plugin.json');
+  const agyPlugin = readJson('plugin.json');
+
+  assert.equal(claudePlugin.name, 'provedead');
+  assert.equal(claudePlugin.version, pkg.version);
+  assert.equal(codexPlugin.name, 'provedead');
+  assert.equal(codexPlugin.version, pkg.version);
+  assert.equal(agyPlugin.name, 'provedead');
+  assert.equal(agyPlugin.version, pkg.version);
+
+  // Marketplace entries
+  assert.equal(claudeMarket.name, 'provedead');
+  assert.equal(claudeMarket.plugins[0].name, 'provedead');
+  assert.equal(claudeMarket.plugins[0].source, './');
+  assert.equal(codexMarket.name, 'provedead');
+  assert.equal(codexMarket.plugins[0].name, 'provedead');
+  assert.equal(codexMarket.plugins[0].policy.installation, 'AVAILABLE');
+
+  // Referenced paths exist on disk
+  assert.ok(existsSync(resolve(repoRoot, codexPlugin.skills)), 'codex skills dir must exist');
+  assert.ok(existsSync(resolve(repoRoot, codexPlugin.interface.logo)), 'codex logo must exist');
+  assert.ok(existsSync(resolve(repoRoot, agyPlugin.logo)), 'root plugin.json logo must exist');
+  assert.ok(
+    Array.isArray(agyPlugin.suggestedPrompts) &&
+      agyPlugin.suggestedPrompts.length >= 1 &&
+      agyPlugin.suggestedPrompts.length <= 3
+  );
+
+  // Root plugin.json uses only documented top-level keys
+  const allowedAgyKeys = new Set([
+    'name',
+    'displayName',
+    'version',
+    'description',
+    'author',
+    'homepage',
+    'repository',
+    'logo',
+    'suggestedPrompts',
+    'disabled'
+  ]);
+  for (const key of Object.keys(agyPlugin)) {
+    assert.ok(allowedAgyKeys.has(key), `Unexpected key in plugin.json: ${key}`);
+  }
+
+  // All 3 bundled skills have valid frontmatter matching directory name
+  for (const skillName of ['provedead', 'provedead-scan', 'provedead-diff']) {
+    const skillMd = readFileSync(join(repoRoot, 'skills', skillName, 'SKILL.md'), 'utf8');
+    const fmMatch = skillMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `${skillName}/SKILL.md must have YAML frontmatter`);
+    assert.match(fmMatch[1], new RegExp(`^name:\\s*${skillName}\\s*$`, 'm'));
+    assert.match(fmMatch[1], /^description:/m);
+  }
+
+  // GitHub Action Marketplace limits: description <= 125 chars, branding present
+  const actionYml = readFileSync(join(repoRoot, 'action.yml'), 'utf8');
+  const descMatch = actionYml.match(/^description:\s*['"]?(.+?)['"]?\s*$/m);
+  assert.ok(descMatch, 'action.yml must declare description');
+  assert.ok(
+    descMatch[1].length <= 125,
+    `action.yml description exceeds GitHub Marketplace 125-char limit (${descMatch[1].length} chars)`
+  );
+  assert.match(actionYml, /^branding:\s*$/m);
+  assert.match(actionYml, /^\s+icon:\s*['"]?[a-z0-9-]+['"]?\s*$/m);
+  assert.match(actionYml, /^\s+color:\s*['"]?[a-z-]+['"]?\s*$/m);
 });

@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.0-0f172a?style=flat-square"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.1-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -40,11 +40,21 @@
 
 ## Install & Use (Zero Flags Needed)
 
+**Universal Agent Skills** *(Claude Code, Codex, Cursor, Antigravity, Windsurf, ...)*:
+
 ```bash
 npx skills add zero8-root/provedead
 ```
 
-> **Update / Uninstall:** Run `npx skills update` (or re-run `npx skills add zero8-root/provedead`) to pull new releases; remove anytime with `npx skills remove provedead provedead-scan provedead-diff`. `provedead` never auto-updates or phones home in the background.
+**Native `/plugin` Marketplace:**
+
+| Platform | Commands |
+| :--- | :--- |
+| **Claude Code / Copilot CLI** | `/plugin marketplace add zero8-root/provedead`<br>`/plugin install provedead@provedead` |
+| **OpenAI Codex** | `codex plugin marketplace add zero8-root/provedead`<br>`codex plugin add provedead@provedead` |
+| **Antigravity CLI** | `agy plugin install https://github.com/zero8-root/provedead` |
+
+> **Update / Uninstall:** Run `npx skills update` (or re-run `npx skills add zero8-root/provedead`) to pull new releases; remove anytime with `npx skills remove provedead provedead-scan provedead-diff` (or via your agent's `/plugin` manager). `provedead` never auto-updates or phones home in the background.
 
 Invoke a skill inside any git repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
 
@@ -172,7 +182,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.5.0
+      - uses: zero8-root/provedead@v0.5.1
         with:
           post-pr-comment: 'true'
           upload-artifact: 'true'
@@ -194,7 +204,7 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/` |
 
-**Runtime safety & confidence architecture (`v0.5.0`):**
+**Runtime safety & confidence architecture (`v0.5.1`):**
 
 - **Deterministic Confidence & Risk Engine (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN` (`SAFE_CANDIDATE` / `NEEDS_REVIEW` / `KEEP_TRAP`), attaches module import impact (`imports` / `importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json` (keyed by `HEAD` + working-tree status). Works across any repo layout via `git ls-files -z` with full non-ASCII UTF-8 safety (`core.quotepath=false`) and an honest `FALLBACK` / `UNSCANNED` status.
 - **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH`. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`)—*when uncertain, don't delete*.
@@ -252,7 +262,7 @@ Or save repo defaults once in `.provedead.json` (`verify` accepts a string or di
 npm test
 ```
 
-Runs 35 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: deterministic confidence classification (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`) + module import impact, git-keyed scan cache + auto-invalidation, multi-level modes (`assisted`/`auto`) + mechanical `LOW`/`UNKNOWN` block, post-rollback `rollbackVerified` check, multi-step `verifySteps` pipelines with before/after receipt gates, zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling, staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, Tarjan SCC dead-cycle detection, symlink escape protection, verified untracked-file backup & failure preservation, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
+Runs 36 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: plugin/marketplace manifest & GitHub Action metadata validation, deterministic confidence classification (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`) + module import impact, git-keyed scan cache + auto-invalidation, multi-level modes (`assisted`/`auto`) + mechanical `LOW`/`UNKNOWN` block, post-rollback `rollbackVerified` check, multi-step `verifySteps` pipelines with before/after receipt gates, zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling, staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, Tarjan SCC dead-cycle detection, symlink escape protection, verified untracked-file backup & failure preservation, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 

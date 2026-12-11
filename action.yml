@@ -1,5 +1,6 @@
 name: 'provedead Read-Only Scan'
-description: 'Run provedead read-only dead-code & runtime-trap screening in CI, upload report artifacts, and optionally comment on Pull Requests.'
+author: 'zero8-root'
+description: 'Read-only dead-code & runtime-trap screening in CI with JSON/Markdown artifacts and an idempotent PR comment.'
 branding:
   icon: 'scissors'
   color: 'green'

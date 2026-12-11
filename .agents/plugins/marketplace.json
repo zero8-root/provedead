@@ -1,0 +1,21 @@
+{
+  "name": "provedead",
+  "interface": {
+    "displayName": "provedead"
+  },
+  "plugins": [
+    {
+      "name": "provedead",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/zero8-root/provedead.git",
+        "ref": "main"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Development"
+    }
+  ]
+}

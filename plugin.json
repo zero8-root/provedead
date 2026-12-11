@@ -1,0 +1,18 @@
+{
+  "name": "provedead",
+  "displayName": "provedead",
+  "version": "0.5.1",
+  "description": "Prove code is dead before you cut it. Zero-dependency git & verification harness + Agent Skills for evidenced, reversible dead-code cleanup.",
+  "author": {
+    "name": "zero8-root",
+    "url": "https://github.com/zero8-root"
+  },
+  "homepage": "https://github.com/zero8-root/provedead",
+  "repository": "https://github.com/zero8-root/provedead",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Scan this repository read-only for dead code and runtime traps with provedead",
+    "Prune dead code introduced in my current branch diff with provedead",
+    "Run an evidenced, verified dead-code cleanup on an isolated branch with provedead"
+  ]
+}

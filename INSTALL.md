@@ -1,8 +1,50 @@
 # Installation
 
-`provedead` follows the open **Agent Skills** (`SKILL.md` + `scripts/` + `references/`) layout and works with any coding agent that supports local skills and Node.js >= 20.
+`provedead` ships both native **Plugin Marketplace** manifests (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `plugin.json`) and the open **Agent Skills** (`SKILL.md` + `scripts/` + `references/`) layout. Requires Node.js >= 20 and Git.
 
-## 1. Install via `skills` CLI (Recommended)
+## 1. Install via Native `/plugin` Marketplace
+
+### Claude Code
+
+Send the two `/plugin` commands as separate prompts:
+
+```text
+/plugin marketplace add zero8-root/provedead
+```
+```text
+/plugin install provedead@provedead
+```
+
+### OpenAI Codex
+
+```bash
+codex plugin marketplace add zero8-root/provedead
+codex plugin add provedead@provedead
+```
+
+### GitHub Copilot CLI
+
+```bash
+copilot plugin marketplace add zero8-root/provedead
+copilot plugin install provedead@provedead
+```
+
+Or inside an interactive Copilot CLI session:
+
+```text
+/plugin marketplace add zero8-root/provedead
+/plugin install provedead@provedead
+```
+
+*(Copilot CLI namespaces plugin skills under the plugin name, e.g. `/provedead:provedead-scan`.)*
+
+### Antigravity CLI
+
+```bash
+agy plugin install https://github.com/zero8-root/provedead
+```
+
+## 2. Install via Universal `skills` CLI (All Agents)
 
 Install the full 3-skill suite (`provedead`, `provedead-scan`, `provedead-diff`):
 
@@ -43,7 +85,7 @@ Each agent binds the skill `name` from `SKILL.md` to its native trigger prefix a
 | **OpenAI Codex** | `$provedead` | `$provedead-scan` | `$provedead-diff` |
 | **Natural prompt (all agents)** | *"clean dead code with provedead"* | *"scan dead code read-only"* | *"prune dead code in this branch diff"* |
 
-## 2. Manual Installation
+## 3. Manual Installation
 
 ### Antigravity / Codex / Universal `.agents`
 Copy `skills/provedead/`, `skills/provedead-scan/`, and `skills/provedead-diff/` into your project or global skills directory:
@@ -69,7 +111,7 @@ Copy those folders into `.claude/skills/` (project-scoped) or `~/.claude/skills/
 ### Cursor
 Copy those folders into `.cursor/skills/` or `.agents/skills/`, or reference `AGENTS.md` from your project rules.
 
-## 3. Standalone Harness Usage (Zero Flags Needed)
+## 4. Standalone Harness Usage (Zero Flags Needed)
 
 You can run the deterministic harness directly from any repository without an AI agent. `init` automatically reads `.provedead.json` or detects your package manager (`npm`/`pnpm`/`yarn`/`bun`), verify command, and untracked build folder (`tsconfig.json` `outDir`):
 
@@ -96,12 +138,12 @@ Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--pro
 
 > **Security note:** `init` and `commit-cut` run the detected verification command in a shell. Inspect the command via `scan` first and never run `provedead` on untrusted repositories.
 
-## 4. Team CI (GitHub Action)
+## 5. Team CI (GitHub Action)
 
 Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
 
 ```yaml
-- uses: zero8-root/provedead@v0.5.0
+- uses: zero8-root/provedead@v0.5.1
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'

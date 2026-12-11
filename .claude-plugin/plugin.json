@@ -1,0 +1,20 @@
+{
+  "name": "provedead",
+  "version": "0.5.1",
+  "description": "Prove code is dead before you cut it. Zero-dependency git & verification harness + Agent Skills for evidenced, reversible dead-code cleanup.",
+  "author": {
+    "name": "zero8-root",
+    "url": "https://github.com/zero8-root"
+  },
+  "homepage": "https://github.com/zero8-root/provedead",
+  "repository": "https://github.com/zero8-root/provedead",
+  "license": "MIT",
+  "keywords": [
+    "dead-code",
+    "refactoring",
+    "static-analysis",
+    "git",
+    "verification",
+    "agent-skills"
+  ]
+}
