@@ -44,6 +44,17 @@ Or inside an interactive Copilot CLI session:
 agy plugin install https://github.com/zero8-root/provedead
 ```
 
+### Update & Uninstall Plugins
+
+`provedead` never phones home or auto-updates in the background. Pull new releases or uninstall anytime:
+
+| Platform | Update | Uninstall |
+| :--- | :--- | :--- |
+| **Claude Code** | `/plugin marketplace update provedead` → `claude plugin update provedead@provedead` *(then `/reload-plugins`)* | `/plugin remove provedead` |
+| **OpenAI Codex** | `codex plugin marketplace upgrade provedead` | `codex plugin remove provedead` |
+| **GitHub Copilot CLI** | `copilot plugin update provedead` *(or `/plugin update provedead`)* | `copilot plugin uninstall provedead` *(or `/plugin uninstall provedead`)* |
+| **Antigravity CLI** | Re-run `agy plugin install https://github.com/zero8-root/provedead` | `agy plugin uninstall provedead` |
+
 ## 2. Install via Universal `skills` CLI (All Agents)
 
 Install the full 3-skill suite (`provedead`, `provedead-scan`, `provedead-diff`):

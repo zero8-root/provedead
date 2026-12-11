@@ -48,13 +48,14 @@ npx skills add zero8-root/provedead
 
 **Native `/plugin` Marketplace:**
 
-| Platform | Commands |
-| :--- | :--- |
-| **Claude Code / Copilot CLI** | `/plugin marketplace add zero8-root/provedead`<br>`/plugin install provedead@provedead` |
-| **OpenAI Codex** | `codex plugin marketplace add zero8-root/provedead`<br>`codex plugin add provedead@provedead` |
-| **Antigravity CLI** | `agy plugin install https://github.com/zero8-root/provedead` |
+| Platform | Install | Update |
+| :--- | :--- | :--- |
+| **Claude Code** | `/plugin marketplace add zero8-root/provedead`<br>`/plugin install provedead@provedead` | `/plugin marketplace update provedead`<br>`claude plugin update provedead@provedead` *(then `/reload-plugins`)* |
+| **OpenAI Codex** | `codex plugin marketplace add zero8-root/provedead`<br>`codex plugin add provedead@provedead` | `codex plugin marketplace upgrade provedead` |
+| **GitHub Copilot CLI** | `/plugin marketplace add zero8-root/provedead`<br>`/plugin install provedead@provedead` | `/plugin update provedead` *(or `copilot plugin update provedead`)* |
+| **Antigravity CLI** | `agy plugin install https://github.com/zero8-root/provedead` | `agy plugin install https://github.com/zero8-root/provedead` *(re-run)* |
 
-> **Update / Uninstall:** Run `npx skills update` (or re-run `npx skills add zero8-root/provedead`) to pull new releases; remove anytime with `npx skills remove provedead provedead-scan provedead-diff` (or via your agent's `/plugin` manager). `provedead` never auto-updates or phones home in the background.
+> **Update & Uninstall:** For `skills` CLI, run `npx skills update` (or `npx skills remove provedead provedead-scan provedead-diff`). To uninstall a plugin, run `/plugin remove provedead` (Claude Code), `codex plugin remove provedead` (Codex), `copilot plugin uninstall provedead` (Copilot CLI), or `agy plugin uninstall provedead` (Antigravity). `provedead` never auto-updates or phones home in the background.
 
 Invoke a skill inside any git repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
 
