@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.4.3');
+    assert.equal(ver.stdout, 'provedead 0.5.0');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1080,5 +1080,216 @@ test('init validates git identity upfront and commit-cut handles git commit fail
     assert.equal(git(['diff', '--cached', '--name-only'], repoB.dir), '', 'Index must be unstaged cleanly after commit failure');
   } finally {
     safeRm(repoB.dir);
+  }
+});
+
+test('scan computes deterministic confidence levels (HIGH/MEDIUM/LOW) and module import impact', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'provedead-conf-'));
+  try {
+    git(['init', '-b', 'main'], dir);
+    git(['config', 'core.autocrlf', 'false'], dir);
+    git(['config', 'user.email', 'test@provedead.local'], dir);
+    git(['config', 'user.name', 'Test'], dir);
+
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'conf-test', type: 'module', main: './src/index.mjs', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2)
+    );
+    writeFileSync(join(dir, 'src/index.mjs'), 'console.log("live");\n');
+    writeFileSync(join(dir, 'src/orphan.mjs'), 'export const orphan = 1;\n');
+    writeFileSync(join(dir, 'src/cyc-a.mjs'), "import { b } from './cyc-b.mjs';\nexport const a = () => b();\n");
+    writeFileSync(join(dir, 'src/cyc-b.mjs'), "import { a } from './cyc-a.mjs';\nexport const b = () => a();\n");
+    writeFileSync(join(dir, 'src/manual-cli.mjs'), 'console.log("cli");\n');
+    writeFileSync(join(dir, 'docs/CLI.md'), 'Run `node src/manual-cli.mjs`\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'init'], dir);
+
+    const scan = runProvedead(['scan', '--json'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const json = JSON.parse(scan.stdout);
+
+    const byFile = new Map(json.fileCandidates.map((c) => [c.file, c]));
+    assert.equal(byFile.get('src/cyc-a.mjs').confidence, 'HIGH');
+    assert.equal(byFile.get('src/cyc-a.mjs').action, 'SAFE_CANDIDATE');
+    assert.deepEqual(byFile.get('src/cyc-a.mjs').impact.imports, ['src/cyc-b.mjs']);
+    assert.deepEqual(byFile.get('src/cyc-a.mjs').impact.importedBy, ['src/cyc-b.mjs']);
+
+    assert.equal(byFile.get('src/orphan.mjs').confidence, 'MEDIUM');
+    assert.equal(byFile.get('src/manual-cli.mjs').confidence, 'LOW');
+    assert.equal(byFile.get('src/manual-cli.mjs').action, 'KEEP_TRAP');
+    assert.ok(json.summary.byConfidence.HIGH >= 2);
+    assert.ok(json.summary.byConfidence.MEDIUM >= 1);
+    assert.ok(json.summary.byConfidence.LOW >= 1);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('git-keyed scan cache speeds up repeat scans and invalidates automatically on edits', () => {
+  const { dir } = makeTempRepo();
+  try {
+    const first = runProvedead(['scan', '--json'], dir);
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(JSON.parse(first.stdout).cached, false);
+
+    const second = runProvedead(['scan', '--json'], dir);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(JSON.parse(second.stdout).cached, true);
+
+    const forced = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(forced.status, 0, forced.stderr);
+    assert.equal(JSON.parse(forced.stdout).cached, false);
+
+    // Editing any file must invalidate the git-keyed cache automatically
+    writeFileSync(join(dir, 'src/dead.mjs'), 'export const unused = () => 43;\n');
+    const afterEdit = runProvedead(['scan', '--json'], dir);
+    assert.equal(afterEdit.status, 0, afterEdit.stderr);
+    assert.equal(JSON.parse(afterEdit.stdout).cached, false);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('multi-level modes and confidence gate enforce auto=HIGH only and always block LOW/UNKNOWN', () => {
+  // Part A: Auto mode requires --confidence HIGH
+  const repoAuto = makeTempRepo();
+  try {
+    const init = runProvedead(['init', '--mode', 'auto', '--verify', 'node tests/app.test.mjs'], repoAuto.dir);
+    assert.equal(init.status, 0, init.stderr);
+    assert.equal(JSON.parse(init.stdout).mode, 'auto');
+
+    // Missing --confidence -> blocked & reverted
+    rmSync(join(repoAuto.dir, 'src/dead.mjs'));
+    const noConf = runProvedead(['commit-cut', '--reason', 'missing conf'], repoAuto.dir);
+    assert.equal(noConf.status, 2);
+    const noConfJson = JSON.parse(noConf.stdout);
+    assert.equal(noConfJson.policy, 'confidence-gate');
+    assert.equal(noConfJson.rollbackVerified, true);
+    assert.equal(existsSync(join(repoAuto.dir, 'src/dead.mjs')), true);
+
+    // MEDIUM in auto mode -> blocked & reverted
+    rmSync(join(repoAuto.dir, 'src/dead.mjs'));
+    const medConf = runProvedead(['commit-cut', '--confidence', 'MEDIUM', '--reason', 'medium conf'], repoAuto.dir);
+    assert.equal(medConf.status, 2);
+    assert.equal(existsSync(join(repoAuto.dir, 'src/dead.mjs')), true);
+
+    // HIGH in auto mode -> committed with trailers!
+    rmSync(join(repoAuto.dir, 'src/dead.mjs'));
+    const highConf = runProvedead(['commit-cut', '--confidence', 'HIGH', '--reason', 'proven dead'], repoAuto.dir);
+    assert.equal(highConf.status, 0, highConf.stderr);
+    const highJson = JSON.parse(highConf.stdout);
+    assert.equal(highJson.confidence, 'HIGH');
+    assert.equal(highJson.mode, 'auto');
+    const logMsg = git(['log', '-1', '--pretty=%B'], repoAuto.dir);
+    assert.match(logMsg, /Provedead-Confidence: HIGH/);
+    assert.match(logMsg, /Provedead-Mode: auto/);
+  } finally {
+    safeRm(repoAuto.dir);
+  }
+
+  // Part B: Assisted mode still blocks LOW and UNKNOWN ("when uncertain, don't delete")
+  const repoAssisted = makeTempRepo();
+  try {
+    const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], repoAssisted.dir);
+    assert.equal(init.status, 0, init.stderr);
+    assert.equal(JSON.parse(init.stdout).mode, 'assisted');
+
+    for (const bad of ['LOW', 'UNKNOWN']) {
+      rmSync(join(repoAssisted.dir, 'src/dead.mjs'));
+      const res = runProvedead(['commit-cut', '--confidence', bad, '--reason', 'uncertain'], repoAssisted.dir);
+      assert.equal(res.status, 2, `Expected ${bad} to be blocked`);
+      assert.equal(JSON.parse(res.stdout).rollbackVerified, true);
+      assert.equal(existsSync(join(repoAssisted.dir, 'src/dead.mjs')), true);
+    }
+  } finally {
+    safeRm(repoAssisted.dir);
+  }
+});
+
+test('post-rollback verification sets rollbackVerified=true on clean revert and false on backup failure', () => {
+  const { dir } = makeTempRepo();
+  try {
+    assert.equal(runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+
+    // Clean revert -> rollbackVerified: true
+    writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a - b;\n');
+    const cleanRev = runProvedead(['commit-cut', '--reason', 'bad edit'], dir);
+    assert.equal(cleanRev.status, 3);
+    assert.equal(JSON.parse(cleanRev.stdout).rollbackVerified, true);
+
+    // Failed backup -> rollbackVerified: false and untracked file preserved
+    writeFileSync(join(dir, '.git', 'provedead-backups'), 'block\n');
+    writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a - b;\n');
+    writeFileSync(join(dir, 'src/keep.txt'), 'safe\n');
+    const failedRev = runProvedead(['commit-cut', '--reason', 'bad edit with blocked backup'], dir);
+    assert.equal(failedRev.status, 3);
+    assert.equal(JSON.parse(failedRev.stdout).rollbackVerified, false);
+    assert.equal(readFileSync(join(dir, 'src/keep.txt'), 'utf8'), 'safe\n');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('multi-step verifySteps executes named gates sequentially and compares before/after in receipt', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, 'tests/lint-gate.mjs'),
+      "import { readFileSync } from 'node:fs';\nif (readFileSync('src/live.mjs', 'utf8').includes('BAD_LINT')) process.exit(1);\n"
+    );
+    writeFileSync(
+      join(dir, '.provedead.json'),
+      JSON.stringify(
+        {
+          verifySteps: [
+            { name: 'lint', cmd: ['node', 'tests/lint-gate.mjs'] },
+            { name: 'unit', cmd: ['node', 'tests/app.test.mjs'] }
+          ]
+        },
+        null,
+        2
+      )
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add multi-step verifySteps'], dir);
+
+    const init = runProvedead(['init'], dir);
+    assert.equal(init.status, 0, init.stderr);
+    const initJson = JSON.parse(init.stdout);
+    assert.equal(initJson.verifySteps.length, 2);
+    assert.equal(initJson.verifySteps[0].name, 'lint');
+    assert.equal(initJson.verifySteps[0].status, 'pass');
+    assert.equal(initJson.verifySteps[1].name, 'unit');
+    assert.equal(initJson.verifySteps[1].status, 'pass');
+
+    // Failing first gate skips second gate and reverts cleanly
+    writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a + b; // BAD_LINT\n');
+    const failStep = runProvedead(['commit-cut', '--reason', 'fails lint gate'], dir);
+    assert.equal(failStep.status, 3);
+    const failJson = JSON.parse(failStep.stdout);
+    assert.equal(failJson.failedStep, 'lint');
+    assert.equal(failJson.verifySteps[0].status, 'fail');
+    assert.equal(failJson.verifySteps[1].status, 'skipped');
+    assert.equal(failJson.rollbackVerified, true);
+
+    // Valid cut passes both gates and prints Before -> After gate summary in receipt
+    rmSync(join(dir, 'src/dead.mjs'));
+    const okCut = runProvedead(['commit-cut', '--confidence', 'HIGH', '--reason', 'dead file'], dir);
+    assert.equal(okCut.status, 0, okCut.stderr);
+    assert.equal(JSON.parse(okCut.stdout).verifySteps.length, 2);
+
+    const rcptText = runProvedead(['receipt'], dir);
+    assert.equal(rcptText.status, 0, rcptText.stderr);
+    assert.match(rcptText.stdout, /Gates:\s+lint \(PASS \d+ms -> PASS \d+ms\), unit \(PASS \d+ms -> PASS \d+ms\)/);
+
+    const rcptJson = runProvedead(['receipt', '--json', '--no-history'], dir);
+    assert.equal(rcptJson.status, 0, rcptJson.stderr);
+    const parsedRcpt = JSON.parse(rcptJson.stdout);
+    assert.equal(parsedRcpt.baselineSteps.length, 2);
+    assert.equal(parsedRcpt.finalVerifySteps.length, 2);
+  } finally {
+    safeRm(dir);
   }
 });

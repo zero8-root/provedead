@@ -20,12 +20,13 @@ description: >-
 
 ## Hard Rules
 
-1. **Scan first, cut second—and never run on untrusted repos.** On a default `provedead` request, inspect and present a table of candidates before editing any file. Always display and confirm the detected verification command with the user before running `init` (verification executes project scripts in a shell and could touch databases/APIs on untrusted repos).
-2. **Never bypass the harness.** Do not edit on the user's base branch, do not run `git commit` directly during a session, and never pass trivial verify commands (`true`, `echo`).
-3. **Never run unpinned package downloads.** Only invoke locally installed tools (`./node_modules/.bin/knip`, `npm run lint`, `npm run typecheck`). Do not run unpinned `npx <tool>`.
-4. **Never auto-delete comments or dependencies.** Comments can carry compiler/bundler/legal meaning (`@ts-expect-error`, `eslint-disable`, `webpackChunkName`, JSDoc types, license headers). Unused dependencies change lockfiles and require reinstalls on revert—report them as advisory only.
-5. **Never touch protected paths.** Tests, snapshots, manifests/lockfiles, build/lint/framework configs, CI workflows, Dockerfiles, `.env*`, and `migrations/` are locked by `provedead.mjs` (plus any custom `--protect` paths). Never weaken a test or config to make a deletion pass.
-6. **Clean build artifacts safely before verifying.** Pass `--clean dist` (or rely on auto-detected `tsconfig.json` `outDir`) so stale compiled artifacts cannot mask deleted sources. (`provedead.mjs` walks every path segment with `lstatSync`/`realpathSync` and refuses symlinks or git-tracked directories.)
+1. **Deterministic tools first, scan before cutting—and never run on untrusted repos.** Start with `provedead.mjs scan` (which computes deterministic `HIGH`/`MEDIUM`/`LOW`/`UNKNOWN` confidence and caches unchanged repo scans with 0 AI tokens). Only read source files for `MEDIUM`/`UNKNOWN` items that genuinely need review; never read the entire repository unnecessarily. Always display and confirm the detected verification command with the user before running `init`.
+2. **When uncertain, don't delete.** Never cut `LOW` or `UNKNOWN` confidence candidates automatically—report them as `Keep` or `Needs Human Review`. In `auto` mode (`--mode auto`), only `HIGH` confidence cuts are permitted (`provedead.mjs` mechanically blocks anything else).
+3. **Never bypass the harness.** Do not edit on the user's base branch, do not run `git commit` directly during a session, and never pass trivial verify commands (`true`, `echo`).
+4. **Never run unpinned package downloads.** Only invoke locally installed tools (`./node_modules/.bin/knip`, `npm run lint`, `npm run typecheck`). Do not run unpinned `npx <tool>`.
+5. **Never auto-delete comments or dependencies.** Comments can carry compiler/bundler/legal meaning (`@ts-expect-error`, `eslint-disable`, `webpackChunkName`, JSDoc types, license headers). Unused dependencies change lockfiles and require reinstalls on revert—report them as advisory only.
+6. **Never touch protected paths.** Tests, snapshots, manifests/lockfiles, build/lint/framework configs, CI workflows, Dockerfiles, `.env*`, and `migrations/` are locked by `provedead.mjs` (plus any custom `--protect` paths). Never weaken a test or config to make a deletion pass.
+7. **Clean build artifacts safely before verifying.** Pass `--clean dist` (or rely on auto-detected `tsconfig.json` `outDir`) so stale compiled artifacts cannot mask deleted sources. (`provedead.mjs` walks every path segment with `lstatSync`/`realpathSync` and refuses symlinks or git-tracked directories.)
 
 ---
 
@@ -54,7 +55,7 @@ Run from anywhere inside the repository (no flags required when `.provedead.json
 node <path-to-this-skill>/scripts/provedead.mjs init
 ```
 
-*(Optional overrides if needed: `--verify "<cmd>"`, `--clean "<untracked-build-dir>"`, `--protect "<extra-path>"`, `--timeout <sec>`.)*
+*(Optional overrides if needed: `--mode assisted|auto`, `--verify "<cmd>"`, `--clean "<untracked-build-dir>"`, `--protect "<extra-path>"`, `--timeout <sec>`.)*
 
 - Refuses dirty working trees and failing baselines automatically.
 - Records exact `BASE_BRANCH` / `BASE_SHA` and checks out `provedead/cut-<timestamp>`.
@@ -64,10 +65,11 @@ node <path-to-this-skill>/scripts/provedead.mjs init
 For **each** single logical target (one dead file, one dead cycle pair, or one file's dead exports/locals/unreachable lines):
 
 1. Make the minimal edit or file deletion.
-2. Submit the cut to the harness with concrete evidence:
+2. Submit the cut to the harness with concrete evidence and its confidence level (`HIGH` or `MEDIUM`; `LOW`/`UNKNOWN` are blocked automatically):
    ```bash
    node <path-to-this-skill>/scripts/provedead.mjs commit-cut \
      --target "<file-or-symbol>" \
+     --confidence HIGH \
      --reason "<concrete reachability/reference evidence>"
    ```
 3. Handle the exit code strictly:

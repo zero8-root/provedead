@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * provedead v0.4.3 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.5.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
@@ -25,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.4.3';
+const VERSION = '0.5.0';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -74,23 +75,23 @@ Usage:
   node provedead.mjs <command> [options]
 
 Commands (no flags required when auto-detectable or configured via .provedead.json):
-  scan        [--json]
-              Read-only scan using locally installed analyzers (JS/TS: knip/eslint or built-in
-              zero-dep fallback scanner, Python: ruff/vulture, Go: go vet/deadcode, Rust: cargo check)
-              across the entire git-tracked repo (no src/ required) + trap pre-screen + auto-detected
-              package manager, verify & clean settings. Modifies zero files.
+  scan        [--json] [--no-cache]
+              Level 1 (Read-Only): run local analyzers (or built-in zero-dep JS/TS SCC fallback)
+              across git ls-files with deterministic confidence scoring (HIGH/MEDIUM/LOW/UNKNOWN),
+              module import impact, and git-keyed local caching. Modifies zero files.
 
-  init        [--verify "<cmd>"] [--clean "<dir>"] [--protect "<path>"] [--timeout <sec>] [--allow-detached]
-              Verify clean tree & passing baseline, then create isolated provedead/cut-* branch.
-              Reads .provedead.json or auto-detects verify/clean (npm/pnpm/yarn/bun/pytest/go/cargo).
+  init        [--mode assisted|auto] [--verify "<cmd>"] [--clean "<dir>"] [--protect "<path>"]
+              [--timeout <sec>] [--allow-detached]
+              Verify git identity, clean tree & passing baseline (or multi-step verifySteps),
+              then create isolated provedead/cut-* branch. Default mode: assisted.
 
   commit-cut  --reason "<evidence>" [--target "<label>"] [--files "<a,b>"]
-              Check HEAD integrity, scope (--files), & protected paths, safely clean build dirs
-              (symlink-protected), run verify with timeout (direct shell:false when possible):
-              - PASS (exit 0): stage ONLY pre-verify cut files (rejecting verify-generated files)
-                and commit atomically with evidence trailers.
-              - Protected path touched (exit 2): revert tracked files + back up untracked files.
-              - Verify failed / timed out / dirtied tree (exit 3): revert tracked files + back up untracked files.
+              [--confidence HIGH|MEDIUM|LOW|UNKNOWN]
+              Enforce mode/confidence policy (auto requires HIGH; LOW/UNKNOWN always refused),
+              HEAD integrity & protected paths, symlink-safe clean, and verify pipeline:
+              - PASS (exit 0): explicit stage & atomic commit with evidence/confidence trailers.
+              - Blocked (exit 2): protected path or disallowed confidence; verified rollback.
+              - Verify failed / timed out / dirtied tree (exit 3): kill tree & verified rollback.
 
   skip        --target "<label>" --reason "<why live>"
               Record an analyzer false positive that was intentionally kept.
@@ -311,6 +312,24 @@ function readJsonSafe(filePath) {
   }
 }
 
+function parseVerifySpecValue(raw, label) {
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return t || null;
+  }
+  if (Array.isArray(raw)) {
+    const parts = raw.map((p) => (typeof p === 'string' ? p.trim() : '')).filter(Boolean);
+    if (parts.length !== raw.length || parts.length === 0) {
+      fail(`Invalid \`${label}\` array in .provedead.json: every element must be a non-empty string.`);
+    }
+    return parts;
+  }
+  if (raw !== undefined && raw !== null) {
+    fail(`Invalid \`${label}\` in .provedead.json: must be a string or an array of strings.`);
+  }
+  return null;
+}
+
 function loadProjectConfig(repoRoot) {
   const configPath = resolve(repoRoot, '.provedead.json');
   if (!existsSync(configPath)) return null;
@@ -320,21 +339,34 @@ function loadProjectConfig(repoRoot) {
       parsed.timeoutSec !== undefined && Number.isFinite(Number(parsed.timeoutSec))
         ? Number(parsed.timeoutSec)
         : null;
-    let verify = null;
-    if (typeof parsed.verify === 'string') {
-      verify = parsed.verify.trim() || null;
-    } else if (Array.isArray(parsed.verify)) {
-      const parts = parsed.verify.map((p) => (typeof p === 'string' ? p.trim() : '')).filter(Boolean);
-      if (parts.length !== parsed.verify.length || parts.length === 0) {
-        fail('Invalid `verify` array in .provedead.json: every element must be a non-empty string.');
+    const verify = parseVerifySpecValue(parsed.verify, 'verify');
+    let verifySteps = null;
+    if (parsed.verifySteps !== undefined && parsed.verifySteps !== null) {
+      if (!Array.isArray(parsed.verifySteps) || parsed.verifySteps.length === 0) {
+        fail('Invalid `verifySteps` in .provedead.json: must be a non-empty array of { name, cmd } objects.');
       }
-      verify = parts;
-    } else if (parsed.verify !== undefined && parsed.verify !== null) {
-      fail('Invalid `verify` in .provedead.json: must be a string or an array of strings.');
+      verifySteps = parsed.verifySteps.map((step, idx) => {
+        const name = typeof step?.name === 'string' ? step.name.trim() : '';
+        const cmd = parseVerifySpecValue(step?.cmd, `verifySteps[${idx}].cmd`);
+        if (!name || !cmd) {
+          fail(`Invalid verifySteps[${idx}] in .provedead.json: requires non-empty "name" and "cmd".`);
+        }
+        return { name, cmd };
+      });
+    }
+    let mode = null;
+    if (parsed.mode !== undefined && parsed.mode !== null) {
+      const m = String(parsed.mode).trim().toLowerCase();
+      if (m !== 'assisted' && m !== 'auto') {
+        fail(`Invalid \`mode\` "${parsed.mode}" in .provedead.json. Must be "assisted" or "auto".`);
+      }
+      mode = m;
     }
     return {
       path: configPath,
+      mode,
       verify,
+      verifySteps,
       clean: Array.isArray(parsed.clean) ? parsed.clean.map(String) : parseListFlag(parsed.clean),
       protect: Array.isArray(parsed.protect) ? parsed.protect.map(String) : parseListFlag(parsed.protect),
       timeoutSec
@@ -434,19 +466,37 @@ function resolveEffectiveSettings(projectDir, repoRoot, flags) {
   const flagVerify = typeof flags.verify === 'string' ? flags.verify.trim() : null;
   const flagClean = parseListFlag(flags.clean);
   const flagProtect = parseListFlag(flags.protect);
+  const flagMode = typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : null;
   const flagTimeout =
     flags.timeout !== undefined && Number.isFinite(Number(flags.timeout))
       ? Number(flags.timeout)
       : null;
 
-  const verify = flagVerify || fileCfg?.verify || auto.verify;
-  const verifySource = flagVerify
-    ? 'flag'
-    : fileCfg?.verify
-      ? '.provedead.json'
-      : auto.verify
-        ? 'auto-detected'
-        : 'none';
+  const mode = flagMode || fileCfg?.mode || 'assisted';
+  if (mode !== 'assisted' && mode !== 'auto') {
+    fail(`Invalid --mode "${flags.mode}". Must be "assisted" or "auto".`);
+  }
+
+  let verifySteps = null;
+  let verify = null;
+  let verifySource = 'none';
+  if (flagVerify) {
+    verify = flagVerify;
+    verifySteps = [{ name: 'verify', cmd: flagVerify }];
+    verifySource = 'flag';
+  } else if (fileCfg?.verifySteps?.length) {
+    verifySteps = fileCfg.verifySteps;
+    verify = fileCfg.verifySteps.map((s) => `${s.name}: ${formatVerifyDisplay(s.cmd)}`).join(' && ');
+    verifySource = '.provedead.json';
+  } else if (fileCfg?.verify) {
+    verify = fileCfg.verify;
+    verifySteps = [{ name: 'verify', cmd: fileCfg.verify }];
+    verifySource = '.provedead.json';
+  } else if (auto.verify) {
+    verify = auto.verify;
+    verifySteps = [{ name: 'verify', cmd: auto.verify }];
+    verifySource = 'auto-detected';
+  }
 
   const cleanRaw =
     flagClean.length > 0
@@ -464,7 +514,9 @@ function resolveEffectiveSettings(projectDir, repoRoot, flags) {
   return {
     ecosystem: auto.ecosystem,
     packageManager: auto.packageManager,
+    mode,
     verify,
+    verifySteps,
     verifySource,
     cleanRaw,
     protect,
@@ -604,6 +656,61 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
       finish(code);
     });
   });
+}
+
+async function runVerifyPipeline(steps, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
+  const started = Date.now();
+  const results = [];
+  let failedStep = null;
+  let lastOut = '';
+  let lastErr = '';
+  let exitStatus = 0;
+  let timedOut = false;
+  let primaryMode = 'direct';
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const r = await runVerifyCommand(step.cmd, cwd, timeoutSec);
+    if (i === 0 || r.mode === 'shell') primaryMode = r.mode;
+    results.push({
+      name: step.name,
+      cmd: formatVerifyDisplay(step.cmd),
+      status: r.ok ? 'pass' : r.timedOut ? 'timeout' : 'fail',
+      exitCode: r.status,
+      mode: r.mode,
+      durationMs: r.durationMs
+    });
+    if (!r.ok) {
+      failedStep = step.name;
+      timedOut = r.timedOut;
+      exitStatus = r.status;
+      lastOut = r.stdout;
+      lastErr = r.stderr;
+      for (let j = i + 1; j < steps.length; j++) {
+        results.push({
+          name: steps[j].name,
+          cmd: formatVerifyDisplay(steps[j].cmd),
+          status: 'skipped',
+          exitCode: null,
+          mode: planVerifyExecution(steps[j].cmd).mode,
+          durationMs: 0
+        });
+      }
+      break;
+    }
+  }
+
+  return {
+    ok: failedStep === null,
+    timedOut,
+    status: exitStatus,
+    mode: primaryMode,
+    failedStep,
+    steps: results,
+    durationMs: Date.now() - started,
+    stdout: lastOut,
+    stderr: lastErr
+  };
 }
 
 function getWorkingTreeEntries(repoRoot) {
@@ -831,10 +938,23 @@ function safeRevertTo(repoRoot, sha) {
     }
   }
 
+  // Post-rollback verification: never report rollback succeeded without checking HEAD & working tree.
+  const postHead = git(['rev-parse', 'HEAD'], repoRoot);
+  const postEntries = getWorkingTreeEntries(repoRoot);
+  const headMatches = postHead === sha;
+  const trackedClean = postEntries.tracked.length === 0;
+  const untrackedClean = postEntries.untracked.length === 0;
+  const rollbackVerified = headMatches && trackedClean && failedBackups.length === 0 && untrackedClean;
+
   return {
     backupDir: backedUp.length > 0 ? backupDir : null,
     backedUp,
-    failedBackups
+    failedBackups,
+    rollbackVerified,
+    headMatches,
+    trackedClean,
+    remainingTracked: postEntries.tracked,
+    remainingUntracked: postEntries.untracked
   };
 }
 
@@ -1582,6 +1702,120 @@ async function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
   }
 }
 
+function buildJsImportGraph(scanRoot, srcRecords) {
+  const codeFileSet = new Set(srcRecords.map((r) => r.rel));
+  const importsMap = new Map();
+  const importedByMap = new Map();
+  for (const r of srcRecords) {
+    importsMap.set(r.rel, new Set());
+    importedByMap.set(r.rel, new Set());
+  }
+  const importSpecRe =
+    /(?:(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\))/g;
+  for (const rec of srcRecords) {
+    const stripped = stripJsComments(rec.content);
+    importSpecRe.lastIndex = 0;
+    let m;
+    while ((m = importSpecRe.exec(stripped)) !== null) {
+      const spec = m[1] || m[2] || m[3];
+      const target = resolveRelativeModule(scanRoot, rec.rel, spec, codeFileSet);
+      if (target && target !== rec.rel) {
+        importsMap.get(rec.rel).add(target);
+        importedByMap.get(target).add(rec.rel);
+      }
+    }
+  }
+  return { importsMap, importedByMap };
+}
+
+function classifyConfidence({ isFallback, hasTraps, hasGlobalDynamic, hasDynamicLookup, isIsolatedCycle, isUnscanned }) {
+  if (isUnscanned) return { confidence: 'UNKNOWN', action: 'NEEDS_REVIEW' };
+  if (hasTraps) return { confidence: 'LOW', action: 'KEEP_TRAP' };
+  if (hasGlobalDynamic) return { confidence: 'UNKNOWN', action: 'NEEDS_REVIEW' };
+  if (hasDynamicLookup) return { confidence: 'MEDIUM', action: 'NEEDS_REVIEW' };
+  if (isFallback && !isIsolatedCycle) return { confidence: 'MEDIUM', action: 'NEEDS_REVIEW' };
+  return { confidence: 'HIGH', action: 'SAFE_CANDIDATE' };
+}
+
+function computeScanCacheKey(scanRoot, repoRoot, settings) {
+  const h = createHash('sha256');
+  h.update(`${VERSION}\0${scanRoot}\0${settings.ecosystem}\0${settings.packageManager ?? ''}\0${formatVerifyDisplay(settings.verify)}\0${settings.mode}\0`);
+  try {
+    h.update(git(['rev-parse', 'HEAD'], repoRoot));
+  } catch {
+    h.update('NO-HEAD');
+  }
+  h.update('\0');
+  try {
+    h.update(gitRaw(['status', '--porcelain=v1', '-uall', '-z'], repoRoot));
+  } catch {
+    // ignore
+  }
+  for (const name of ['package.json', '.provedead.json', 'tsconfig.json', 'knip.json', 'eslint.config.mjs', 'eslint.config.js']) {
+    const p = resolve(scanRoot, name);
+    try {
+      const st = lstatSync(p);
+      h.update(`\0${name}:${st.size}:${Math.floor(st.mtimeMs)}`);
+    } catch {
+      h.update(`\0${name}:none`);
+    }
+  }
+  for (const bin of ['knip', 'eslint']) {
+    h.update(`\0bin:${bin}:${findLocalBin(scanRoot, repoRoot, bin) ?? 'none'}`);
+  }
+  return h.digest('hex');
+}
+
+function formatScanText(report) {
+  const analyzerSummary = Object.entries(report.analyzers ?? {})
+    .map(([k, v]) => `${k}=${v.available ? (k === 'builtin' ? 'zero-dep fallback' : 'local') : 'not installed'}`)
+    .join(', ');
+
+  const statusLine =
+    report.scanStatus === 'ok'
+      ? 'OK (local analyzer(s) active)'
+      : report.scanStatus === 'fallback'
+        ? 'FALLBACK (built-in zero-dep JS/TS scanner — install local knip/eslint for full AST precision)'
+        : `UNSCANNED (no local analyzers installed for ${report.ecosystem} — 0 counts do not mean clean)`;
+
+  const bc = report.summary?.byConfidence ?? { HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
+  const lines = [
+    `PROVEDEAD SCAN (read-only${report.cached ? ', cached' : ''}) — ${basename(report.scanRoot)} [${report.ecosystem}${report.packageManager ? '/' + report.packageManager : ''}]`,
+    '────────────────────────────────────────────────────────────',
+    `Status:     ${statusLine}`,
+    `Verify:     ${report.detected?.verify ?? '(none detected — pass --verify)'} [${report.detected?.verifySource ?? 'none'}, mode ${report.detected?.verifyMode ?? 'n/a'}, timeout ${report.detected?.timeoutSec ?? DEFAULT_TIMEOUT_SEC}s]`,
+    `Clean:      ${report.detected?.cleanDirs?.length ? report.detected.cleanDirs.join(', ') : '(none)'}`,
+    `Analyzers:  ${analyzerSummary || '(none)'}`,
+    `Summary:    ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export/symbol(s), ${report.summary.lintFindings} lint finding(s)`,
+    `Confidence: HIGH=${bc.HIGH} · MEDIUM=${bc.MEDIUM} · LOW=${bc.LOW} · UNKNOWN=${bc.UNKNOWN}`
+  ];
+
+  if (report.fileCandidates.length) {
+    lines.push('', 'File Candidates:');
+    for (const c of report.fileCandidates) {
+      const tag = c.classification === 'likely-trap' ? `[${c.confidence} · TRAP]` : `[${c.confidence} · DEAD?]`;
+      const detail = c.hints.length ? ` — ${c.hints.join('; ')}` : '';
+      lines.push(`  ${tag} ${c.file}${detail}`);
+    }
+  }
+  if (report.exportCandidates.length) {
+    lines.push('', 'Export / Symbol Candidates:');
+    for (const e of report.exportCandidates) {
+      const detail = e.hints.length ? ` — ${e.hints.join('; ')}` : '';
+      lines.push(`  [${e.confidence}] ${e.file}:${e.line} ${e.name}${detail}`);
+    }
+  }
+  if (report.lintFindings.length) {
+    lines.push('', 'Lint Findings (unused/unreachable):');
+    for (const l of report.lintFindings) {
+      const detail = l.hints.length ? ` — HINT: ${l.hints.join('; ')}` : '';
+      lines.push(`  [${l.confidence}] ${l.file}:${l.line} [${l.rule}] ${l.message}${detail}`);
+    }
+  }
+  lines.push('', 'Next: review the Verify command & Confidence tags above, then run `node provedead.mjs init` on a clean repo.');
+  return lines.join('\n');
+}
+
 async function cmdScan(flags) {
   const repoRoot = getRepoRoot();
   const cwd = process.cwd();
@@ -1594,10 +1828,27 @@ async function cmdScan(flags) {
       : repoRoot;
   const settings = resolveEffectiveSettings(scanRoot, repoRoot, flags);
 
+  const cachePath = getGitPath(repoRoot, 'provedead-scan-cache.json');
+  const cacheKey = computeScanCacheKey(scanRoot, repoRoot, settings);
+  if (!flags['no-cache'] && existsSync(cachePath)) {
+    try {
+      const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
+      if (cached && cached.cacheKey === cacheKey && cached.report) {
+        const outReport = { ...cached.report, cached: true };
+        if (flags.json) console.log(JSON.stringify(outReport, null, 2));
+        else console.log(formatScanText(outReport));
+        return;
+      }
+    } catch {
+      // Ignore corrupt cache and recompute fresh
+    }
+  }
+
   const analyzers = {};
   const fileCandidates = [];
   const exportCandidates = [];
   const lintFindings = [];
+  let jsImportGraph = null;
 
   if (settings.ecosystem === 'js-ts') {
     const pkgPath = resolve(scanRoot, 'package.json');
@@ -1638,6 +1889,7 @@ async function cmdScan(flags) {
       }
     }
     const corpusText = srcRecords.map((r) => r.content).join('\n');
+    jsImportGraph = buildJsImportGraph(scanRoot, srcRecords);
 
     const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
     if (knipBin) {
@@ -1750,9 +2002,77 @@ async function cmdScan(flags) {
   const externalAvailable = Object.entries(analyzers).some(([k, v]) => k !== 'builtin' && v?.available);
   const builtinAvailable = Boolean(analyzers.builtin?.available);
   const scanStatus = externalAvailable ? 'ok' : builtinAvailable ? 'fallback' : 'unscanned';
+  const isFallback = scanStatus === 'fallback';
+  const isUnscanned = scanStatus === 'unscanned';
+
+  // Deterministic confidence & risk classification (0 AI tokens) + module import impact
+  for (const c of fileCandidates) {
+    const hints = c.hints ?? [];
+    const isIsolatedCycle = hints.some((h) => /Isolated mutual cycle/i.test(h));
+    const hasGlobalDynamic = hints.some((h) => /import\.meta\.glob|require\.context/i.test(h));
+    const hasTraps = c.classification === 'likely-trap' || (hints.length > 0 && !isIsolatedCycle && !hasGlobalDynamic);
+    const { confidence, action } = classifyConfidence({
+      isFallback,
+      hasTraps,
+      hasGlobalDynamic,
+      hasDynamicLookup: false,
+      isIsolatedCycle,
+      isUnscanned
+    });
+    c.confidence = confidence;
+    c.action = action;
+    if (jsImportGraph) {
+      c.impact = {
+        imports: Array.from(jsImportGraph.importsMap.get(c.file) ?? []).sort(),
+        importedBy: Array.from(jsImportGraph.importedByMap.get(c.file) ?? []).sort()
+      };
+    }
+  }
+
+  for (const e of exportCandidates) {
+    const hints = e.hints ?? [];
+    const hasDynamicLookup = e.classification === 'verify-dynamic-lookup' || hints.some((h) => /bracket property|dynamic/i.test(h));
+    const hasTraps = e.classification === 'likely-trap' || hints.some((h) => /public entrypoint|Feature-gated|FFI|reflection|Exported Go/i.test(h));
+    const { confidence, action } = classifyConfidence({
+      isFallback,
+      hasTraps,
+      hasGlobalDynamic: false,
+      hasDynamicLookup,
+      isIsolatedCycle: false,
+      isUnscanned
+    });
+    e.confidence = confidence;
+    e.action = action;
+  }
+
+  for (const l of lintFindings) {
+    const hints = l.hints ?? [];
+    const hasTraps = hints.length > 0;
+    const { confidence, action } = classifyConfidence({
+      isFallback,
+      hasTraps,
+      hasGlobalDynamic: false,
+      hasDynamicLookup: false,
+      isIsolatedCycle: false,
+      isUnscanned
+    });
+    l.confidence = confidence;
+    l.action = action;
+  }
+
+  const byConfidence = { HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
+  for (const item of [...fileCandidates, ...exportCandidates, ...lintFindings]) {
+    if (item.confidence && byConfidence[item.confidence] !== undefined) {
+      byConfidence[item.confidence] += 1;
+    }
+  }
 
   const verifyDisplay = formatVerifyDisplay(settings.verify) || null;
-  const verifyMode = settings.verify ? planVerifyExecution(settings.verify).mode : null;
+  const verifyMode = settings.verifySteps?.length
+    ? planVerifyExecution(settings.verifySteps[0].cmd).mode
+    : settings.verify
+      ? planVerifyExecution(settings.verify).mode
+      : null;
 
   const report = {
     version: VERSION,
@@ -1761,8 +2081,11 @@ async function cmdScan(flags) {
     ecosystem: settings.ecosystem,
     packageManager: settings.packageManager,
     scanStatus,
+    cached: false,
     detected: {
+      mode: settings.mode,
       verify: verifyDisplay,
+      verifySteps: settings.verifySteps?.map((s) => ({ name: s.name, cmd: formatVerifyDisplay(s.cmd) })) ?? [],
       verifyMode,
       verifySource: settings.verifySource,
       cleanDirs: settings.cleanRaw,
@@ -1775,63 +2098,27 @@ async function cmdScan(flags) {
       candidateDeadFiles: fileCandidates.filter((c) => c.classification === 'candidate-dead').length,
       likelyTrapFiles: fileCandidates.filter((c) => c.classification === 'likely-trap').length,
       exportCandidates: exportCandidates.length,
-      lintFindings: lintFindings.length
+      lintFindings: lintFindings.length,
+      byConfidence
     },
     fileCandidates,
     exportCandidates,
     lintFindings
   };
 
+  try {
+    mkdirSync(dirname(cachePath), { recursive: true });
+    writeFileSync(cachePath, JSON.stringify({ cacheKey, at: new Date().toISOString(), report }), 'utf8');
+  } catch {
+    // Cache write is best-effort only
+  }
+
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
 
-  const analyzerSummary = Object.entries(analyzers)
-    .map(([k, v]) => `${k}=${v.available ? (k === 'builtin' ? 'zero-dep fallback' : 'local') : 'not installed'}`)
-    .join(', ');
-
-  const statusLine =
-    scanStatus === 'ok'
-      ? 'OK (local analyzer(s) active)'
-      : scanStatus === 'fallback'
-        ? 'FALLBACK (built-in zero-dep JS/TS scanner — install local knip/eslint for full AST precision)'
-        : `UNSCANNED (no local analyzers installed for ${settings.ecosystem} — 0 counts do not mean clean)`;
-
-  const lines = [
-    `PROVEDEAD SCAN (read-only) — ${basename(scanRoot)} [${settings.ecosystem}${settings.packageManager ? '/' + settings.packageManager : ''}]`,
-    '────────────────────────────────────────────────────────────',
-    `Status:    ${statusLine}`,
-    `Verify:    ${verifyDisplay ?? '(none detected — pass --verify)'} [${settings.verifySource}, mode ${verifyMode ?? 'n/a'}, timeout ${settings.timeoutSec}s]`,
-    `Clean:     ${settings.cleanRaw.length ? settings.cleanRaw.join(', ') : '(none)'}`,
-    `Analyzers: ${analyzerSummary || '(none)'}`,
-    `Summary:   ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export/symbol(s), ${report.summary.lintFindings} lint finding(s)`
-  ];
-
-  if (fileCandidates.length) {
-    lines.push('', 'File Candidates:');
-    for (const c of fileCandidates) {
-      const tag = c.classification === 'likely-trap' ? '[TRAP?]' : '[DEAD?]';
-      const detail = c.hints.length ? ` — ${c.hints.join('; ')}` : '';
-      lines.push(`  ${tag} ${c.file}${detail}`);
-    }
-  }
-  if (exportCandidates.length) {
-    lines.push('', 'Export / Symbol Candidates:');
-    for (const e of exportCandidates) {
-      const detail = e.hints.length ? ` — ${e.hints.join('; ')}` : '';
-      lines.push(`  - ${e.file}:${e.line} ${e.name}${detail}`);
-    }
-  }
-  if (lintFindings.length) {
-    lines.push('', 'Lint Findings (unused/unreachable):');
-    for (const l of lintFindings) {
-      const detail = l.hints.length ? ` — HINT: ${l.hints.join('; ')}` : '';
-      lines.push(`  - ${l.file}:${l.line} [${l.rule}] ${l.message}${detail}`);
-    }
-  }
-  lines.push('', 'Next: review the Verify command above, then run `node provedead.mjs init` on a clean repo.');
-  console.log(lines.join('\n'));
+  console.log(formatScanText(report));
 }
 
 async function cmdInit(flags) {
@@ -1843,17 +2130,20 @@ async function cmdInit(flags) {
     }
 
     const settings = resolveEffectiveSettings(repoRoot, repoRoot, flags);
-    const verifySpec = settings.verify;
-    const verifyCmd = formatVerifyDisplay(verifySpec);
-    if (!verifySpec || !verifyCmd) {
+    const verifySteps = settings.verifySteps;
+    const verifyCmd = formatVerifyDisplay(settings.verify);
+    if (!verifySteps || verifySteps.length === 0 || !verifyCmd) {
       fail(
         'Could not auto-detect a verification command. Add `.provedead.json` or pass `--verify "<cmd>"`.'
       );
     }
-    if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(verifyCmd))) {
-      fail(`Refusing trivial verification command: "${verifyCmd}". Provide a real build/test command.`);
+    for (const step of verifySteps) {
+      const disp = formatVerifyDisplay(step.cmd);
+      if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(disp))) {
+        fail(`Refusing trivial verification command in "${step.name}": "${disp}". Provide a real build/test command.`);
+      }
     }
-    const verifyPlan = planVerifyExecution(verifySpec);
+    const verifyPlan = planVerifyExecution(verifySteps[0].cmd);
 
     const dirty = getWorkingTreeFiles(repoRoot);
     if (dirty.length > 0) {
@@ -1879,6 +2169,7 @@ async function cmdInit(flags) {
 
     const cleanupInitBranch = () => {
       const backup = safeRevertTo(repoRoot, baseSha);
+      warnIfBackupFailed(backup);
       if (backup.failedBackups.length === 0) {
         git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
         git(['branch', '-D', cutBranch], repoRoot);
@@ -1887,14 +2178,15 @@ async function cmdInit(flags) {
 
     activeRuntime.rollback = cleanupInitBranch;
     cleanBuildDirs(repoRoot, cleanDirs);
-    const baseline = await runVerifyCommand(verifySpec, repoRoot, settings.timeoutSec);
+    const baseline = await runVerifyPipeline(verifySteps, repoRoot, settings.timeoutSec);
     activeRuntime.rollback = null;
 
     if (!baseline.ok) {
       cleanupInitBranch();
       const baselineOutput = tailLines([baseline.stdout, baseline.stderr].filter(Boolean).join('\n'), 40);
+      const stepLabel = verifySteps.length > 1 && baseline.failedStep ? ` [step: ${baseline.failedStep}]` : '';
       fail(
-        `Baseline verification ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baselineOutput}`
+        `Baseline verification${stepLabel} ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baselineOutput}`
       );
     }
 
@@ -1911,12 +2203,14 @@ async function cmdInit(flags) {
       repoRoot,
       ecosystem: settings.ecosystem,
       packageManager: settings.packageManager,
+      mode: settings.mode,
       baseBranch: baseDetached ? null : baseBranchRaw,
       baseDetached,
       baseSha,
       cutBranch,
       lastSha: baseSha,
-      verifySpec,
+      verifySpec: settings.verify,
+      verifySteps,
       verifyCmd,
       verifyMode: verifyPlan.mode,
       verifySource: settings.verifySource,
@@ -1925,6 +2219,8 @@ async function cmdInit(flags) {
       extraProtects,
       startedAt: new Date().toISOString(),
       baselineDurationMs: baseline.durationMs,
+      baselineSteps: baseline.steps,
+      lastVerifySteps: baseline.steps,
       cuts: [],
       reverted: [],
       blocked: [],
@@ -1939,11 +2235,13 @@ async function cmdInit(flags) {
           version: VERSION,
           ecosystem: settings.ecosystem,
           packageManager: settings.packageManager,
+          mode: settings.mode,
           repoRoot,
           baseBranch: session.baseBranch ?? '(detached)',
           baseSha,
           cutBranch,
           verifyCmd,
+          verifySteps: baseline.steps,
           verifyMode: verifyPlan.mode,
           verifySource: settings.verifySource,
           timeoutSec: settings.timeoutSec,
@@ -1985,13 +2283,21 @@ function warnIfBackupFailed(backup) {
       `[provedead] WARNING: Backup failed for untracked file(s) (${names}). Original file(s) were preserved intact without deletion.`
     );
   }
+  if (backup.rollbackVerified === false && (!backup.failedBackups || backup.failedBackups.length === 0)) {
+    console.error(
+      `[provedead] WARNING: Post-rollback verification failed (headMatches=${backup.headMatches}, trackedClean=${backup.trackedClean}). Inspect git status before continuing.`
+    );
+  }
 }
+
+const VALID_CONFIDENCE_LEVELS = new Set(['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN']);
 
 async function cmdCommitCut(flags) {
   const repoRoot = getRepoRoot();
   await withRepoLock(repoRoot, async () => {
     const session = loadSession(repoRoot);
     assertSessionIntegrity(repoRoot, session);
+    const sessionMode = session.mode ?? 'assisted';
 
     const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
     if (!reason) {
@@ -1999,9 +2305,58 @@ async function cmdCommitCut(flags) {
     }
     const target = typeof flags.target === 'string' ? flags.target.trim() : '';
 
+    const rawConfidence = typeof flags.confidence === 'string' ? flags.confidence.trim().toUpperCase() : '';
+    if (rawConfidence && !VALID_CONFIDENCE_LEVELS.has(rawConfidence)) {
+      fail(`Invalid --confidence "${flags.confidence}". Must be HIGH, MEDIUM, LOW, or UNKNOWN.`);
+    }
+    const confidence = rawConfidence || (sessionMode === 'auto' ? 'UNSPECIFIED' : 'MEDIUM');
+
     const preVerifyFiles = getWorkingTreeFiles(repoRoot);
     if (preVerifyFiles.length === 0) {
       fail('No working-tree changes detected to verify or commit.');
+    }
+
+    // Core safety principle: when uncertain, don't delete.
+    // LOW/UNKNOWN are always refused; `auto` mode strictly requires `--confidence HIGH`.
+    const confidenceDisallowed =
+      confidence === 'LOW' ||
+      confidence === 'UNKNOWN' ||
+      (sessionMode === 'auto' && confidence !== 'HIGH');
+    if (confidenceDisallowed) {
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
+      const policyReason =
+        sessionMode === 'auto'
+          ? `Auto mode strictly requires --confidence HIGH (got ${confidence}). Reverted safely.`
+          : `Refusing to cut ${confidence} confidence target (when uncertain, don't delete). Reverted safely.`;
+      session.blocked.push({
+        at: new Date().toISOString(),
+        target: target || preVerifyFiles.join(', '),
+        reason,
+        confidence,
+        violations: [`confidence:${confidence}`],
+        backupDir: backup.backupDir
+      });
+      saveSession(repoRoot, session);
+      console.log(
+        JSON.stringify(
+          {
+            status: 'blocked',
+            policy: 'confidence-gate',
+            mode: sessionMode,
+            confidence,
+            revertedTo: session.lastSha,
+            rollbackVerified: backup.rollbackVerified,
+            backupDir: backup.backupDir,
+            backedUpUntracked: backup.backedUp,
+            backupFailed: backup.failedBackups,
+            message: policyReason
+          },
+          null,
+          2
+        )
+      );
+      process.exit(2);
     }
 
     // Optional explicit cut scope: refuse unrelated files WITHOUT deleting or reverting them.
@@ -2024,6 +2379,7 @@ async function cmdCommitCut(flags) {
         at: new Date().toISOString(),
         target: target || preVerifyFiles.join(', '),
         reason,
+        confidence,
         violations,
         backupDir: backup.backupDir
       });
@@ -2033,6 +2389,7 @@ async function cmdCommitCut(flags) {
           {
             status: 'blocked',
             revertedTo: session.lastSha,
+            rollbackVerified: backup.rollbackVerified,
             violations,
             backupDir: backup.backupDir,
             backedUpUntracked: backup.backedUp,
@@ -2054,8 +2411,11 @@ async function cmdCommitCut(flags) {
       warnIfBackupFailed(backup);
     };
     cleanBuildDirs(repoRoot, session.cleanDirs ?? []);
-    const verifySpec = session.verifySpec ?? session.verifyCmd;
-    const verify = await runVerifyCommand(verifySpec, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
+    const verifySteps =
+      Array.isArray(session.verifySteps) && session.verifySteps.length > 0
+        ? session.verifySteps
+        : [{ name: 'verify', cmd: session.verifySpec ?? session.verifyCmd }];
+    const verify = await runVerifyPipeline(verifySteps, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
     activeRuntime.rollback = null;
     if (!verify.ok) {
       const backup = safeRevertTo(repoRoot, session.lastSha);
@@ -2064,9 +2424,13 @@ async function cmdCommitCut(flags) {
         at: new Date().toISOString(),
         target: target || preVerifyFiles.join(', '),
         reason,
+        confidence,
         files: preVerifyFiles,
+        failedStep: verify.failedStep,
+        verifySteps: verify.steps,
         timedOut: verify.timedOut,
         exitCode: verify.status,
+        rollbackVerified: backup.rollbackVerified,
         backupDir: backup.backupDir,
         errorSnippet: tailLines([verify.stdout, verify.stderr].filter(Boolean).join('\n'), 20).slice(-800)
       };
@@ -2077,7 +2441,10 @@ async function cmdCommitCut(flags) {
           {
             status: 'reverted',
             timedOut: verify.timedOut,
+            failedStep: verify.failedStep,
+            verifySteps: verify.steps,
             revertedTo: session.lastSha,
+            rollbackVerified: backup.rollbackVerified,
             exitCode: verify.status,
             files: preVerifyFiles,
             backupDir: backup.backupDir,
@@ -2101,6 +2468,7 @@ async function cmdCommitCut(flags) {
         at: new Date().toISOString(),
         target: target || postVerifyFiles.join(', '),
         reason,
+        confidence,
         violations: postViolations,
         backupDir: backup.backupDir
       });
@@ -2118,8 +2486,10 @@ async function cmdCommitCut(flags) {
         at: new Date().toISOString(),
         target: target || preVerifyFiles.join(', '),
         reason,
+        confidence,
         files: preVerifyFiles,
         exitCode: 3,
+        rollbackVerified: backup.rollbackVerified,
         backupDir: backup.backupDir,
         errorSnippet: `Verification generated untracked/extra file(s): ${verifyGenerated.join(', ')}`
       });
@@ -2129,6 +2499,7 @@ async function cmdCommitCut(flags) {
           {
             status: 'reverted',
             revertedTo: session.lastSha,
+            rollbackVerified: backup.rollbackVerified,
             exitCode: 3,
             verifyGeneratedFiles: verifyGenerated,
             backupDir: backup.backupDir,
@@ -2194,7 +2565,7 @@ async function cmdCommitCut(flags) {
     }
 
     const summaryTarget = target || stagedFiles[0];
-    const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.mode}, ${verify.durationMs}ms)`;
+    const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Confidence: ${confidence}\nProvedead-Mode: ${sessionMode}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.mode}, ${verify.durationMs}ms)`;
     try {
       git(['commit', '-m', commitMsg], repoRoot);
     } catch (err) {
@@ -2217,14 +2588,18 @@ async function cmdCommitCut(flags) {
     const newSha = git(['rev-parse', 'HEAD'], repoRoot);
     const numstat = getNumstat(repoRoot, session.lastSha, newSha);
     session.lastSha = newSha;
+    session.lastVerifySteps = verify.steps;
     session.cuts.push({
       at: new Date().toISOString(),
       sha: newSha,
       target: summaryTarget,
       reason,
+      confidence,
+      mode: sessionMode,
       files: stagedFiles,
       loc: numstat,
       verifyMode: verify.mode,
+      verifySteps: verify.steps,
       verifyDurationMs: verify.durationMs
     });
     saveSession(repoRoot, session);
@@ -2235,10 +2610,13 @@ async function cmdCommitCut(flags) {
           status: 'committed',
           sha: newSha,
           target: summaryTarget,
+          mode: sessionMode,
+          confidence,
           stagedFiles,
           files: stagedFiles,
           loc: numstat,
           verifyMode: verify.mode,
+          verifySteps: verify.steps,
           verifyDurationMs: verify.durationMs
         },
         null,
@@ -2271,6 +2649,7 @@ function cmdStatus() {
     JSON.stringify(
       {
         version: session.version ?? VERSION,
+        mode: session.mode ?? 'assisted',
         cutBranch: session.cutBranch,
         baseBranch: session.baseBranch ?? '(detached)',
         baseSha: session.baseSha,
@@ -2316,11 +2695,14 @@ async function cmdReceipt(flags) {
         JSON.stringify(
           {
             version: VERSION,
+            mode: session.mode ?? 'assisted',
             cutBranch: session.cutBranch,
             baseBranch: session.baseBranch ?? '(detached)',
             baseSha: session.baseSha,
             headSha: session.lastSha,
             verifyCmd: session.verifyCmd,
+            baselineSteps: session.baselineSteps ?? [],
+            finalVerifySteps: session.lastVerifySteps ?? session.baselineSteps ?? [],
             cleanDirs: session.cleanDirs ?? [],
             totalLoc,
             cuts: session.cuts,
@@ -2339,23 +2721,35 @@ async function cmdReceipt(flags) {
       return;
     }
 
+    const gateSummaryLines = [];
+    if (Array.isArray(session.baselineSteps) && session.baselineSteps.length > 1) {
+      const afterSteps = session.lastVerifySteps ?? session.baselineSteps;
+      const parts = session.baselineSteps.map((b, idx) => {
+        const a = afterSteps[idx];
+        return `${b.name} (${b.status.toUpperCase()} ${b.durationMs}ms -> ${a ? `${a.status.toUpperCase()} ${a.durationMs}ms` : 'n/a'})`;
+      });
+      gateSummaryLines.push(`Gates:     ${parts.join(', ')}`);
+    }
+
     const lines = [
-      `PROVEDEAD RECEIPT (branch: ${session.cutBranch})`,
+      `PROVEDEAD RECEIPT (branch: ${session.cutBranch}, mode: ${session.mode ?? 'assisted'})`,
       '────────────────────────────────────────────────────────────',
       `Base:      ${session.baseBranch ?? '(detached)'} @ ${session.baseSha.slice(0, 8)}`,
       `Head:      ${session.cutBranch} @ ${session.lastSha.slice(0, 8)} (${session.cuts.length} atomic commit(s))`,
       `Diff:      +${totalLoc.added} / -${totalLoc.deleted} lines (net ${totalLoc.net}) across ${totalLoc.filesChanged} file(s)`,
       `Verify:    ${session.verifyCmd} (PASS on every committed cut)`,
+      ...gateSummaryLines,
       ...(session.cleanDirs?.length ? [`Cleaned:   ${session.cleanDirs.join(', ')} before every verify`] : []),
       `Reverted:  ${session.reverted.length} cut(s) failed verification`,
-      `Blocked:   ${session.blocked.length} cut(s) touched protected paths`,
+      `Blocked:   ${session.blocked.length} cut(s) blocked by safety gates`,
       `Skipped:   ${session.skipped.length} candidate(s) kept intentionally`
     ];
 
     if (session.cuts.length > 0) {
       lines.push('', 'Committed Cuts:');
       for (const c of session.cuts) {
-        lines.push(`  - [${c.sha.slice(0, 7)}] ${c.target} (+${c.loc.added}/-${c.loc.deleted}) — ${c.reason}`);
+        const confTag = c.confidence ? ` [${c.confidence}]` : '';
+        lines.push(`  - [${c.sha.slice(0, 7)}]${confTag} ${c.target} (+${c.loc.added}/-${c.loc.deleted}) — ${c.reason}`);
       }
     }
     if (session.reverted.length > 0) {
@@ -2404,7 +2798,7 @@ async function cmdAbort() {
     const currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
     const baseTarget = session.baseDetached ? session.baseSha : session.baseBranch;
     const warnings = [];
-    let backup = { backupDir: null, backedUp: [], failedBackups: [] };
+    let backup = { backupDir: null, backedUp: [], failedBackups: [], rollbackVerified: true };
 
     if (currentBranch === session.cutBranch) {
       backup = safeRevertTo(repoRoot, session.lastSha);
@@ -2438,6 +2832,7 @@ async function cmdAbort() {
           status: 'aborted',
           restored: currentBranch === session.cutBranch ? baseTarget : currentBranch,
           deletedBranch,
+          rollbackVerified: backup.rollbackVerified,
           backupDir: backup.backupDir,
           backedUpUntracked: backup.backedUp,
           warnings

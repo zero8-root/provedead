@@ -54,6 +54,7 @@ export function renderMarkdownReport(report) {
     );
   }
 
+  const bc = s.byConfidence;
   lines.push(
     '| Metric | Count |',
     '| :--- | :---: |',
@@ -62,6 +63,12 @@ export function renderMarkdownReport(report) {
     `| Unused exports / symbols | **${s.exportCandidates}** |`,
     `| Unused locals / unreachable lint findings | **${s.lintFindings}** |`
   );
+  if (bc) {
+    lines.push(
+      '',
+      `**Confidence breakdown (deterministic):** \`HIGH: ${bc.HIGH ?? 0}\` · \`MEDIUM: ${bc.MEDIUM ?? 0}\` · \`LOW: ${bc.LOW ?? 0}\` · \`UNKNOWN: ${bc.UNKNOWN ?? 0}\``
+    );
+  }
 
   const deadFiles = (report.fileCandidates ?? []).filter((c) => c.classification !== 'likely-trap');
   const trapFiles = (report.fileCandidates ?? []).filter((c) => c.classification === 'likely-trap');
@@ -69,7 +76,8 @@ export function renderMarkdownReport(report) {
   if (deadFiles.length > 0) {
     lines.push('', '### Candidate Dead Files (`[DEAD?]`)', '');
     for (const c of deadFiles.slice(0, 25)) {
-      lines.push(`- \`${escCell(c.file)}\``);
+      const conf = c.confidence ? ` \`[${c.confidence}]\`` : '';
+      lines.push(`- \`${escCell(c.file)}\`${conf}`);
     }
     if (deadFiles.length > 25) {
       lines.push(`- _...and ${deadFiles.length - 25} more (see uploaded JSON artifact)_`);
