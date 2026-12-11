@@ -10,6 +10,8 @@ Install the full 3-skill suite (`provedead`, `provedead-scan`, `provedead-diff`)
 npx skills add zero8-root/provedead
 ```
 
+> **Tip for sandboxed agents:** Project-local install (omitting `-g`) places `provedead.mjs` inside your workspace (`.agents/skills/provedead/`), allowing strict terminal sandboxes to execute the harness directly on the first try without cross-workspace retries.
+
 Or install only the core skill:
 
 ```bash
@@ -84,7 +86,7 @@ Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--pro
 Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
 
 ```yaml
-- uses: zero8-root/provedead@v0.3.1
+- uses: zero8-root/provedead@v0.4.0
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.3.1 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.4.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -18,15 +18,14 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -76,9 +75,10 @@ Usage:
 
 Commands (no flags required when auto-detectable or configured via .provedead.json):
   scan        [--json]
-              Read-only scan using locally installed analyzers (JS/TS: knip/eslint,
-              Python: ruff/vulture, Go: go vet/deadcode, Rust: cargo check) + trap pre-screen,
-              plus auto-detected package manager, verify & clean settings. Modifies zero files.
+              Read-only scan using locally installed analyzers (JS/TS: knip/eslint or built-in
+              zero-dep fallback scanner, Python: ruff/vulture, Go: go vet/deadcode, Rust: cargo check)
+              across the entire git-tracked repo (no src/ required) + trap pre-screen + auto-detected
+              package manager, verify & clean settings. Modifies zero files.
 
   init        [--verify "<cmd>"] [--clean "<dir>"] [--protect "<path>"] [--timeout <sec>] [--allow-detached]
               Verify clean tree & passing baseline, then create isolated provedead/cut-* branch.
@@ -836,6 +836,253 @@ function stripAnsi(str) {
   return str.replace(/\x1b\[[0-9;]*m/g, '');
 }
 
+function tailLines(text, maxLines = 40) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return '';
+  const lines = raw.split(/\r?\n/);
+  if (lines.length <= maxLines) return raw;
+  return `(... ${lines.length - maxLines} earlier line(s) omitted ...)\n${lines.slice(-maxLines).join('\n')}`;
+}
+
+const JS_TS_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|svg|woff2?|ttf|eot|pdf|zip|tar|gz|mp4|mp3|wav|lockb)$/i;
+const SKIP_SCAN_DIR_RE = /(^|\/)(node_modules|\.git|dist|build|\.next|out|coverage|vendor|\.venv|venv|__pycache__|target)(\/|$)/i;
+const TEST_OR_CONFIG_FILE_RE =
+  /(^|\/)(tests?|__tests__|__snapshots__|fixtures?)\/|(\.(test|spec|d)\.[^/]+$)|(\.(config)\.[^/]+$)|(^|\/)(test_[^/]+\.py|[^/]+_test\.(py|go)|conftest\.py|\.eslintrc.*|eslint\.config\.[^/]+|knip\.[^/]+|vitest\.config\.[^/]+|jest\.config\.[^/]+)$/i;
+
+function listTrackedFilesInDir(scanRoot) {
+  try {
+    const out = git(['ls-files'], scanRoot);
+    if (!out) return [];
+    return out
+      .split(/\r?\n/)
+      .map((s) => s.trim().replace(/\\/g, '/'))
+      .filter((rel) => rel && !SKIP_SCAN_DIR_RE.test(rel) && existsSync(resolve(scanRoot, rel)));
+  } catch {
+    return collectTextFiles(scanRoot, [...JS_TS_EXTS, '.json', '.yaml', '.yml', '.md', '.sh', '.py', '.go', '.rs']).map(
+      (abs) => relative(scanRoot, abs).replace(/\\/g, '/')
+    );
+  }
+}
+
+function stripJsComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function parsePackageEntryHints(pkgObj) {
+  const refs = new Set();
+  const collect = (val) => {
+    if (typeof val === 'string') {
+      refs.add(val.replace(/\\/g, '/').replace(/^\.\//, ''));
+    } else if (Array.isArray(val)) {
+      for (const v of val) collect(v);
+    } else if (val && typeof val === 'object') {
+      for (const v of Object.values(val)) collect(v);
+    }
+  };
+  if (pkgObj) {
+    collect(pkgObj.main);
+    collect(pkgObj.module);
+    collect(pkgObj.types);
+    collect(pkgObj.bin);
+    collect(pkgObj.exports);
+    collect(pkgObj.scripts);
+  }
+  return Array.from(refs);
+}
+
+function isPackagedFile(rel, pkgObj) {
+  if (!Array.isArray(pkgObj?.files)) return false;
+  for (const raw of pkgObj.files) {
+    const entry = String(raw).trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!entry || entry.startsWith('!')) continue;
+    const trimmed = entry.replace(/\/+$/, '');
+    if (rel === trimmed || rel.startsWith(`${trimmed}/`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Built-in zero-dependency JS/TS static fallback scanner.
+ * Activates automatically when neither local knip nor local eslint is installed,
+ * scanning all git-tracked JS/TS files across the repository (no hardcoded `src/` required).
+ */
+function scanJsBuiltIn(scanRoot, trackedFiles, textMap, srcRecords, pkgObj, pkgRaw, configText, fileCandidates, exportCandidates, lintFindings) {
+  const nonTestCode = srcRecords.filter((r) => !TEST_OR_CONFIG_FILE_RE.test(r.rel));
+  const pkgEntries = parsePackageEntryHints(pkgObj);
+  const corpusText = srcRecords.map((r) => r.content).join('\n');
+  const dynamicLookup = /\[[^\]]*\$\{|\[[^\]]*\+/.test(corpusText);
+
+  // 1. Orphan file check across ALL tracked text files (code, tests, manifests, workflows, docs)
+  for (const rec of nonTestCode) {
+    const rel = rec.rel;
+    const base = basename(rel);
+    const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
+    const escBase = escapeRegExp(base);
+    const escStem = escapeRegExp(stem);
+    const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`./]${escStem}(?:\\.[a-z]+)?['"\`]?`) : null;
+
+    let hasRuntimeRef = false;
+    const docRefs = [];
+
+    // Direct package.json entrypoint match (main/exports/bin/scripts)
+    if (pkgEntries.some((e) => e.includes(rel) || e.includes(base) || (stem.length > 2 && e.includes(`/${stem}.`)))) {
+      hasRuntimeRef = true;
+    }
+
+    if (!hasRuntimeRef) {
+      for (const [other, content] of textMap.entries()) {
+        if (other === rel) continue;
+        const matched =
+          content.includes(rel) ||
+          content.includes(base) ||
+          (stemRefRe !== null && stemRefRe.test(content));
+        if (!matched) continue;
+        if (other.endsWith('.md') || other.startsWith('docs/')) {
+          docRefs.push(other);
+        } else {
+          hasRuntimeRef = true;
+          break;
+        }
+      }
+    }
+
+    if (!hasRuntimeRef) {
+      const hints = detectJsTrapHints(scanRoot, rel, srcRecords, pkgRaw, configText);
+      if (docRefs.length > 0) {
+        hints.push(`Referenced in documentation (${docRefs.slice(0, 2).join(', ')}) — possible manual CLI or release script`);
+      }
+      if (isPackagedFile(rel, pkgObj)) {
+        hints.push('Included in package.json "files" — may be shipped as a standalone hook/plugin/CLI');
+      }
+      fileCandidates.push({
+        file: rel,
+        classification: hints.length > 0 ? 'likely-trap' : 'candidate-dead',
+        hints
+      });
+    }
+  }
+
+  // 2. Unused exports, unused imports, and unused top-level local functions
+  const exportDeclRe = /^\s*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
+  const cjsExportsRe = /module\.exports\s*=\s*\{([\s\S]*?)\}/g;
+  const importNamedRe = /^\s*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"][^'"]+['"]/gm;
+  const reqNamedRe = /^\s*const\s+\{([^}]+)\}\s*=\s*require\(['"][^'"]+['"]\)/gm;
+  const localFnRe = /^(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm;
+
+  for (const rec of nonTestCode) {
+    const raw = rec.content;
+    const stripped = stripJsComments(raw);
+
+    // 2a. Unused runtime exports (only flag when 0 external refs AND 0 internal uses after declaration)
+    const exportedSyms = new Map(); // name -> line
+    exportDeclRe.lastIndex = 0;
+    let m;
+    while ((m = exportDeclRe.exec(stripped)) !== null) {
+      const rawMatch = raw.match(new RegExp(`^\\s*export\\s+(?:async\\s+)?(?:function|const|let|var|class)\\s+${escapeRegExp(m[1])}\\b`, 'm'));
+      exportedSyms.set(m[1], rawMatch ? lineNumberAt(raw, rawMatch.index) : 1);
+    }
+    cjsExportsRe.lastIndex = 0;
+    while ((m = cjsExportsRe.exec(stripped)) !== null) {
+      const baseLine = lineNumberAt(stripped, m.index);
+      for (const part of m[1].split(',')) {
+        const key = part.trim().split(/[\s:]/)[0];
+        if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) && !exportedSyms.has(key)) {
+          exportedSyms.set(key, baseLine);
+        }
+      }
+    }
+
+    for (const [sym, line] of exportedSyms.entries()) {
+      const wordRe = new RegExp(`\\b${escapeRegExp(sym)}\\b`);
+      let externalRef = false;
+      for (const [other, oc] of textMap.entries()) {
+        if (other === rec.rel) continue;
+        if (wordRe.test(oc)) {
+          externalRef = true;
+          break;
+        }
+      }
+      if (!externalRef) {
+        const selfMatches = (stripped.match(new RegExp(`\\b${escapeRegExp(sym)}\\b`, 'g')) ?? []).length;
+        const isCjsListed = new RegExp(`module\\.exports\\s*=\\s*\\{[\\s\\S]*?\\b${escapeRegExp(sym)}\\b`).test(stripped);
+        const minSelf = isCjsListed ? 2 : 1;
+        if (selfMatches <= minSelf) {
+          exportCandidates.push({
+            file: rec.rel,
+            name: sym,
+            line,
+            kind: 'export',
+            classification: dynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
+            hints: dynamicLookup ? ['Repo contains computed bracket property lookups'] : []
+          });
+        }
+      }
+    }
+
+    // 2b. Unused named imports
+    for (const re of [importNamedRe, reqNamedRe]) {
+      re.lastIndex = 0;
+      while ((m = re.exec(stripped)) !== null) {
+        const line = lineNumberAt(stripped, m.index);
+        const names = m[1]
+          .split(',')
+          .map((s) => s.trim().replace(/^type\s+/, ''))
+          .filter(Boolean)
+          .map((s) => {
+            if (/\s+as\s+/.test(s)) return s.split(/\s+as\s+/)[1].trim();
+            if (s.includes(':')) return s.split(':')[1].trim();
+            return s;
+          });
+        for (const name of names) {
+          if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || name.startsWith('_')) continue;
+          const count = (stripped.match(new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g')) ?? []).length;
+          if (count <= 1) {
+            lintFindings.push({
+              file: rec.rel,
+              line,
+              rule: 'builtin:unused-import',
+              message: `'${name}' is imported but never used.`,
+              hints: []
+            });
+          }
+        }
+      }
+    }
+
+    // 2c. Unused top-level local functions (not exported and never referenced in own file)
+    localFnRe.lastIndex = 0;
+    while ((m = localFnRe.exec(stripped)) !== null) {
+      const name = m[1];
+      if (exportedSyms.has(name) || name.startsWith('_')) continue;
+      const count = (stripped.match(new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g')) ?? []).length;
+      if (count <= 1) {
+        const rawMatch = raw.match(new RegExp(`^(?:async\\s+)?function\\s+${escapeRegExp(name)}\\s*\\(`, 'm'));
+        const line = rawMatch ? lineNumberAt(raw, rawMatch.index) : 1;
+        lintFindings.push({
+          file: rec.rel,
+          line,
+          rule: 'builtin:unused-local-fn',
+          message: `Local function '${name}' appears unreferenced in this file.`,
+          hints: []
+        });
+      }
+    }
+  }
+}
+
 function detectJsTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonText) {
   const hints = [];
   const norm = filePath.replace(/\\/g, '/');
@@ -875,7 +1122,7 @@ function detectJsTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonTex
         hints.push(`Dynamic template import(\`${tpl}\`) in ${rec.rel} targets ${dir}/`);
       }
     }
-    if (/import\.meta\.glob|require\.context/.test(rec.content)) {
+    if (/(?:import\.meta\.glob|require\.context)\s*\(/.test(stripJsComments(rec.content))) {
       hints.push(`Caller ${rec.rel} uses import.meta.glob or require.context`);
     }
   }
@@ -1043,14 +1290,41 @@ function cmdScan(flags) {
   if (settings.ecosystem === 'js-ts') {
     const pkgPath = resolve(scanRoot, 'package.json');
     const pkgRaw = existsSync(pkgPath) ? readFileSync(pkgPath, 'utf8') : '';
-    const configFiles = collectTextFiles(resolve(scanRoot, 'config'), ['.json', '.yaml', '.yml']);
-    const configText = configFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
-    const srcFiles = collectTextFiles(resolve(scanRoot, 'src'), ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs']);
-    const srcRecords = srcFiles.map((f) => ({
-      abs: f,
-      rel: relative(scanRoot, f).replace(/\\/g, '/'),
-      content: readFileSync(f, 'utf8')
-    }));
+    const pkgObj = readJsonSafe(pkgPath);
+    const trackedFiles = listTrackedFilesInDir(scanRoot);
+
+    // Build repo-wide text map (code, tests, manifests, workflows, docs) — no hardcoded `src/`
+    const textMap = new Map();
+    for (const rel of trackedFiles) {
+      if (BINARY_EXT_RE.test(rel)) continue;
+      const abs = resolve(scanRoot, rel);
+      try {
+        const st = lstatSync(abs);
+        if (!st.isFile() || st.size > 512 * 1024) continue;
+        textMap.set(rel, readFileSync(abs, 'utf8'));
+      } catch {
+        // skip unreadable
+      }
+    }
+
+    const configChunks = [];
+    for (const [rel, content] of textMap.entries()) {
+      if (
+        /\.(json|ya?ml)$/i.test(rel) &&
+        rel !== 'package.json' &&
+        !/(lock\.json|pnpm-lock\.yaml|tsconfig.*\.json)$/i.test(rel)
+      ) {
+        configChunks.push(content);
+      }
+    }
+    const configText = configChunks.join('\n');
+
+    const srcRecords = [];
+    for (const [rel, content] of textMap.entries()) {
+      if (JS_TS_EXTS.some((ext) => rel.endsWith(ext))) {
+        srcRecords.push({ abs: resolve(scanRoot, rel), rel, content });
+      }
+    }
     const corpusText = srcRecords.map((r) => r.content).join('\n');
 
     const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
@@ -1088,8 +1362,18 @@ function cmdScan(flags) {
     }
 
     const eslintBin = findLocalBin(scanRoot, repoRoot, 'eslint');
-    if (eslintBin && existsSync(resolve(scanRoot, 'src'))) {
-      const res = runVerifyCommand([eslintBin, 'src', '--format', 'json'], scanRoot, 90);
+    const eslintTargets = existsSync(resolve(scanRoot, 'src'))
+      ? ['src']
+      : Array.from(
+          new Set(
+            srcRecords
+              .filter((r) => !TEST_OR_CONFIG_FILE_RE.test(r.rel))
+              .map((r) => (r.rel.includes('/') ? r.rel.split('/')[0] : r.rel))
+          )
+        ).slice(0, 10);
+
+    if (eslintBin && eslintTargets.length > 0) {
+      const res = runVerifyCommand([eslintBin, ...eslintTargets, '--format', 'json'], scanRoot, 90);
       analyzers.eslint = { available: true, exitCode: res.status };
       try {
         const parsed = JSON.parse(res.stdout || '[]');
@@ -1126,6 +1410,23 @@ function cmdScan(flags) {
     } else {
       analyzers.eslint = { available: false };
     }
+
+    // Fallback: when neither local knip nor eslint is installed, run the built-in zero-dep JS/TS scanner
+    if (!analyzers.knip.available && !analyzers.eslint.available && srcRecords.length > 0) {
+      analyzers.builtin = { available: true, mode: 'zero-dep-static' };
+      scanJsBuiltIn(
+        scanRoot,
+        trackedFiles,
+        textMap,
+        srcRecords,
+        pkgObj,
+        pkgRaw,
+        configText,
+        fileCandidates,
+        exportCandidates,
+        lintFindings
+      );
+    }
   } else if (settings.ecosystem === 'python') {
     scanPython(scanRoot, analyzers, lintFindings, exportCandidates);
   } else if (settings.ecosystem === 'go') {
@@ -1133,6 +1434,10 @@ function cmdScan(flags) {
   } else if (settings.ecosystem === 'rust') {
     scanRust(scanRoot, analyzers, exportCandidates, lintFindings);
   }
+
+  const externalAvailable = Object.entries(analyzers).some(([k, v]) => k !== 'builtin' && v?.available);
+  const builtinAvailable = Boolean(analyzers.builtin?.available);
+  const scanStatus = externalAvailable ? 'ok' : builtinAvailable ? 'fallback' : 'unscanned';
 
   const verifyDisplay = formatVerifyDisplay(settings.verify) || null;
   const verifyMode = settings.verify ? planVerifyExecution(settings.verify).mode : null;
@@ -1143,6 +1448,7 @@ function cmdScan(flags) {
     scanRoot,
     ecosystem: settings.ecosystem,
     packageManager: settings.packageManager,
+    scanStatus,
     detected: {
       verify: verifyDisplay,
       verifyMode,
@@ -1170,12 +1476,20 @@ function cmdScan(flags) {
   }
 
   const analyzerSummary = Object.entries(analyzers)
-    .map(([k, v]) => `${k}=${v.available ? 'local' : 'not installed'}`)
+    .map(([k, v]) => `${k}=${v.available ? (k === 'builtin' ? 'zero-dep fallback' : 'local') : 'not installed'}`)
     .join(', ');
+
+  const statusLine =
+    scanStatus === 'ok'
+      ? 'OK (local analyzer(s) active)'
+      : scanStatus === 'fallback'
+        ? 'FALLBACK (built-in zero-dep JS/TS scanner — install local knip/eslint for full AST precision)'
+        : `UNSCANNED (no local analyzers installed for ${settings.ecosystem} — 0 counts do not mean clean)`;
 
   const lines = [
     `PROVEDEAD SCAN (read-only) — ${basename(scanRoot)} [${settings.ecosystem}${settings.packageManager ? '/' + settings.packageManager : ''}]`,
     '────────────────────────────────────────────────────────────',
+    `Status:    ${statusLine}`,
     `Verify:    ${verifyDisplay ?? '(none detected — pass --verify)'} [${settings.verifySource}, mode ${verifyMode ?? 'n/a'}, timeout ${settings.timeoutSec}s]`,
     `Clean:     ${settings.cleanRaw.length ? settings.cleanRaw.join(', ') : '(none)'}`,
     `Analyzers: ${analyzerSummary || '(none)'}`,
@@ -1257,8 +1571,9 @@ function cmdInit(flags) {
         git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
         git(['branch', '-D', cutBranch], repoRoot);
       }
+      const baselineOutput = tailLines([baseline.stdout, baseline.stderr].filter(Boolean).join('\n'), 40);
       fail(
-        `Baseline verification ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baseline.stderr || baseline.stdout}`
+        `Baseline verification ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baselineOutput}`
       );
     }
 
@@ -1431,7 +1746,7 @@ function cmdCommitCut(flags) {
         timedOut: verify.timedOut,
         exitCode: verify.status,
         backupDir: backup.backupDir,
-        errorSnippet: (verify.stderr || verify.stdout).slice(0, 500)
+        errorSnippet: tailLines([verify.stdout, verify.stderr].filter(Boolean).join('\n'), 20).slice(-800)
       };
       session.reverted.push(entry);
       saveSession(repoRoot, session);

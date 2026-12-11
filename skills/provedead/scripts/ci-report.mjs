@@ -39,14 +39,29 @@ export function renderMarkdownReport(report) {
   const lines = [
     '<!-- provedead-pr-scan -->',
     `## provedead Read-Only Scan (\`${eco}\`)`,
-    '',
+    ''
+  ];
+
+  if (report.scanStatus === 'unscanned') {
+    lines.push(
+      `> ⚠️ **Unscanned:** No local analyzers were installed for \`${eco}\` in CI. Zero counts below do not guarantee the repository has no dead code.`,
+      ''
+    );
+  } else if (report.scanStatus === 'fallback') {
+    lines.push(
+      '> ℹ️ **Built-in zero-dep fallback scanner used** (no local `knip`/`eslint` detected). Install local analyzers for full AST precision.',
+      ''
+    );
+  }
+
+  lines.push(
     '| Metric | Count |',
     '| :--- | :---: |',
     `| Candidate dead files (\`[DEAD?]\`) | **${s.candidateDeadFiles}** |`,
     `| Likely runtime traps (\`[TRAP?]\`) | **${s.likelyTrapFiles}** |`,
     `| Unused exports / symbols | **${s.exportCandidates}** |`,
     `| Unused locals / unreachable lint findings | **${s.lintFindings}** |`
-  ];
+  );
 
   const deadFiles = (report.fileCandidates ?? []).filter((c) => c.classification !== 'likely-trap');
   const trapFiles = (report.fileCandidates ?? []).filter((c) => c.classification === 'likely-trap');

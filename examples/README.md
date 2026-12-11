@@ -44,11 +44,14 @@ Drop a `.provedead.json` in your repository root if you want custom settings wit
 
 ```json
 {
-  "verify": "npm run build && npm test",
+  "verify": ["npm", "test"],
   "clean": ["dist", ".next"],
-  "protect": ["src/billing", "src/auth"]
+  "protect": ["src/billing", "src/auth"],
+  "timeoutSec": 300
 }
 ```
+
+*(Note: `"verify"` accepts either an argv array for direct `shell: false` execution or a shell string like `"npm run build && npm test"`.)*
 
 `.provedead.json` is automatically locked by `provedead.mjs` during cleanup sessions so it cannot be weakened mid-run.
 

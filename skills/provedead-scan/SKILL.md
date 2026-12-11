@@ -27,7 +27,8 @@ Strictly read-only dead-code triage. Do **not** edit, delete, stage, commit, or 
 
 1. **Inspect project metadata:** Check `package.json` (`main`, `exports`, `bin`, `scripts`), `tsconfig.json` (`declaration`), or equivalent (`pyproject.toml`, `go.mod`, `Cargo.toml`).
 2. **Run local read-only analyzers:**
-   - Run `node ../provedead/scripts/provedead.mjs scan` first — it auto-detects the ecosystem (`js-ts`, `python`, `go`, `rust`) and package manager (`npm`/`pnpm`/`yarn`/`bun`), invokes locally installed analyzers (`knip`/`eslint`, `ruff`/`vulture`, `go vet`/`deadcode`, or `cargo check`), pre-screens runtime traps, and never modifies files.
+   - Run `node ../provedead/scripts/provedead.mjs scan` first — it auto-detects the ecosystem (`js-ts`, `python`, `go`, `rust`) and package manager (`npm`/`pnpm`/`yarn`/`bun`), invokes locally installed analyzers (`knip`/`eslint`, `ruff`/`vulture`, `go vet`/`deadcode`, or `cargo check`), automatically falls back to a built-in zero-dep JS/TS static scanner across `git ls-files` (no `src/` folder required) when `knip`/`eslint` aren't installed, pre-screens runtime traps, and never modifies files.
+   - If `Status: UNSCANNED` is reported (no local analyzers available for Python/Go/Rust), state that clearly rather than claiming the repo has zero dead code.
    - Supplement with local typecheck (`npm run typecheck`, `mypy`, `cargo clippy`) when configured.
 3. **Triage every candidate against runtime blind spots:**
    - Check reachability from all entrypoints (isolated mutual cycles `A <-> B` with no live entry are dead).

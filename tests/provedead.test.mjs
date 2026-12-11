@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.3.1');
+    assert.equal(ver.stdout, 'provedead 0.4.0');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -701,5 +701,106 @@ test('runs array and simple string verify commands in direct (shell:false) mode'
     assert.equal(JSON.parse(init.stdout).verifyMode, 'shell');
   } finally {
     safeRm(repoShell.dir);
+  }
+});
+
+test('built-in zero-dep JS/TS fallback scanner works without knip/eslint and without a src/ directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'provedead-builtin-'));
+  try {
+    git(['init', '-b', 'main'], dir);
+    git(['config', 'core.autocrlf', 'false'], dir);
+    git(['config', 'user.email', 'test@provedead.local'], dir);
+    git(['config', 'user.name', 'Test'], dir);
+
+    mkdirSync(join(dir, 'hooks'), { recursive: true });
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'no-src-repo',
+          type: 'module',
+          main: './hooks/entry.mjs',
+          scripts: { test: 'node -e "process.exit(0)"' }
+        },
+        null,
+        2
+      )
+    );
+    writeFileSync(join(dir, 'hooks/helper.mjs'), 'export const liveFn = () => 1;\nexport const deadExport = () => 2;\n');
+    writeFileSync(
+      join(dir, 'hooks/entry.mjs'),
+      "import { liveFn, unusedImport } from './helper.mjs';\nfunction unusedLocalFn() { return 9; }\nconsole.log(liveFn());\n"
+    );
+    writeFileSync(join(dir, 'hooks/orphan.mjs'), 'export const nobodyCallsMe = () => 0;\n');
+    writeFileSync(join(dir, 'scripts/release.mjs'), 'console.log("manual release");\n');
+    writeFileSync(join(dir, 'docs/RELEASING.md'), 'Run `node scripts/release.mjs` manually.\n');
+
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'init non-src repo'], dir);
+
+    const scan = runProvedead(['scan', '--json'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const json = JSON.parse(scan.stdout);
+    assert.equal(json.scanStatus, 'fallback');
+    assert.equal(json.analyzers.builtin.available, true);
+
+    const deadFiles = json.fileCandidates.filter((c) => c.classification === 'candidate-dead').map((c) => c.file);
+    const trapFiles = json.fileCandidates.filter((c) => c.classification === 'likely-trap').map((c) => c.file);
+    assert.deepEqual(deadFiles, ['hooks/orphan.mjs']);
+    assert.ok(trapFiles.includes('scripts/release.mjs'), 'Docs-referenced manual script must be classified as likely-trap');
+    assert.ok(!deadFiles.includes('hooks/entry.mjs'), 'package.json main entrypoint must not be flagged dead');
+
+    assert.ok(json.exportCandidates.some((e) => e.file === 'hooks/helper.mjs' && e.name === 'deadExport'));
+    assert.ok(json.lintFindings.some((l) => l.rule === 'builtin:unused-import' && l.message.includes('unusedImport')));
+    assert.ok(json.lintFindings.some((l) => l.rule === 'builtin:unused-local-fn' && l.message.includes('unusedLocalFn')));
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('ci-report surfaces clear unscanned and fallback status banners honestly', () => {
+  const unscannedMd = renderMarkdownReport({
+    ecosystem: 'python',
+    scanStatus: 'unscanned',
+    summary: { candidateDeadFiles: 0, likelyTrapFiles: 0, exportCandidates: 0, lintFindings: 0 },
+    fileCandidates: [],
+    exportCandidates: [],
+    lintFindings: []
+  });
+  assert.match(unscannedMd, /Unscanned:/i);
+  assert.match(unscannedMd, /do not guarantee/i);
+
+  const fallbackMd = renderMarkdownReport({
+    ecosystem: 'js-ts',
+    packageManager: 'npm',
+    scanStatus: 'fallback',
+    summary: { candidateDeadFiles: 0, likelyTrapFiles: 0, exportCandidates: 0, lintFindings: 0 },
+    fileCandidates: [],
+    exportCandidates: [],
+    lintFindings: []
+  });
+  assert.match(fallbackMd, /Built-in zero-dep fallback scanner used/i);
+});
+
+test('tail-truncates huge baseline verification failures cleanly while preserving final error', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, 'tests/noisy-fail.mjs'),
+      "for (let i = 1; i <= 120; i++) console.log('noise line ' + i);\nconsole.error('FINAL_ROOT_CAUSE_MARKER');\nprocess.exit(1);\n"
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add noisy failing test'], dir);
+
+    const init = runProvedead(['init', '--verify', 'node tests/noisy-fail.mjs'], dir);
+    assert.notEqual(init.status, 0);
+    assert.match(init.stderr, /earlier line\(s\) omitted/i);
+    assert.match(init.stderr, /FINAL_ROOT_CAUSE_MARKER/);
+    assert.ok(!init.stderr.includes('noise line 1\n'), 'Early noise lines should be trimmed');
+  } finally {
+    safeRm(dir);
   }
 });
