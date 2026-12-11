@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
   <a href="https://github.com/marketplace/actions/provedead-read-only-scan"><img alt="GitHub Marketplace" src="https://img.shields.io/badge/GitHub%20Marketplace-Action-10b981?style=flat-square&logo=githubactions&logoColor=white"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.3-0f172a?style=flat-square"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.4-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -196,7 +196,7 @@ Skipped / Kept:
 
 ## Team CI (GitHub Actions Marketplace)
 
-Available on the **[GitHub Actions Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)** (`Code quality` · `Testing`). Run read-only dead-code and runtime-trap screening on every Pull Request—uploads JSON & Markdown reports as workflow artifacts and maintains one idempotent PR comment:
+Available on the **[GitHub Actions Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)** (`Code quality` · `Testing`). Runs a **read-only scan of your repository source code & git tree** (zero file edits or commits) on every Pull Request, pins its internal third-party Actions (`upload-artifact`, `github-script`) to immutable 40-char commit SHAs, optionally uploads JSON & Markdown workflow artifacts, and maintains one idempotent PR comment when `GITHUB_TOKEN` has `pull-requests: write` *(skips PR commenting cleanly with a notice/warning on read-only fork or Dependabot PRs without failing CI)*:
 
 ```yaml
 name: Dead Code Scan
@@ -210,17 +210,19 @@ jobs:
   provedead-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.5.3
+      - uses: zero8-root/provedead@v0.5.4
         with:
-          post-pr-comment: 'true'
+          post-pr-comment: 'true' # automatically skipped (non-fatal) on read-only fork/Dependabot PRs
           upload-artifact: 'true'
           fail-on-dead: 'false' # set 'true' to gate PRs on dead-file candidates
 ```
+
+> **Note on "Read-Only" in CI:** "Read-only" means `provedead` never modifies your repository files or git history. When enabled, the GitHub Action still writes CI metadata (Job Summary, optional workflow artifacts, and an optional PR comment if permitted by `GITHUB_TOKEN`). Set `post-pr-comment: 'false'` and `upload-artifact: 'false'` for zero GitHub writes beyond the Job Summary.
 
 Works across **JS/TS** (`knip`, `eslint`, or built-in zero-dep fallback scanner across any repo layout—no `src/` folder required), **Python** (`ruff`, `vulture`), **Go** (`go vet`, `deadcode`), and **Rust** (`cargo check`)—zero unpinned downloads, zero file mutations, and an explicit `UNSCANNED` banner whenever no local analyzer is installed.
 
@@ -257,7 +259,7 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `*_migrations/`, `alembic/` |
 
-**Runtime safety & verification layer (`v0.5.3`):**
+**Runtime safety & verification layer (`v0.5.4`):**
 
 - **Deterministic Confidence Engine + Runtime-Dispatch Path Guardrail (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN`, attaches module import impact (`imports`/`importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json`. Files inside runtime/registry convention directories (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `tasks/`, `listeners/`, `routes/`, `controllers/`, `workers/`) are automatically capped at `MEDIUM` (`NEEDS_REVIEW`) so `--mode auto` can never auto-delete DB- or registry-loaded code.
 - **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH`. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`).

@@ -164,10 +164,10 @@ Optional overrides on `init`: `--mode assisted|auto`, `--verify "<cmd>"`, `--cle
 
 ## 5. Team CI (GitHub Actions Marketplace)
 
-Published on **[GitHub Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)**. Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
+Published on **[GitHub Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)**. Runs a read-only scan of your repository source/git tree (zero code edits), pins internal Actions by full commit SHA, uploads optional CI artifacts, and posts an idempotent PR comment (automatically skipping PR comments without failing CI on read-only fork or Dependabot tokens):
 
 ```yaml
-- uses: zero8-root/provedead@v0.5.3
+- uses: zero8-root/provedead@v0.5.4
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'

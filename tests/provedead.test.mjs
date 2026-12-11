@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.3');
+    assert.equal(ver.stdout, 'provedead 0.5.4');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1367,7 +1367,7 @@ test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata a
     assert.match(toml, /^prompt\s*=/m, `${cmdName}.toml must declare prompt`);
   }
 
-  // GitHub Action Marketplace limits: description <= 125 chars, branding present
+  // GitHub Action Marketplace limits: description <= 125 chars, branding present, SHA-pinned third-party actions, fork-safe PR comment
   const actionYml = readFileSync(join(repoRoot, 'action.yml'), 'utf8');
   const descMatch = actionYml.match(/^description:\s*['"]?(.+?)['"]?\s*$/m);
   assert.ok(descMatch, 'action.yml must declare description');
@@ -1378,6 +1378,21 @@ test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata a
   assert.match(actionYml, /^branding:\s*$/m);
   assert.match(actionYml, /^\s+icon:\s*['"]?[a-z0-9-]+['"]?\s*$/m);
   assert.match(actionYml, /^\s+color:\s*['"]?[a-z-]+['"]?\s*$/m);
+
+  // Every third-party `uses:` in action.yml and .github/workflows/test.yml must be pinned to a full 40-char commit SHA
+  for (const relYaml of ['action.yml', '.github/workflows/test.yml']) {
+    const content = readFileSync(join(repoRoot, relYaml), 'utf8');
+    const usesMatches = [...content.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
+    assert.ok(usesMatches.length >= 2, `${relYaml} should declare third-party uses: entries`);
+    for (const ref of usesMatches) {
+      assert.match(ref, /^[^@]+@[0-9a-f]{40}$/, `${relYaml} action must be pinned to a 40-char commit SHA: ${ref}`);
+    }
+  }
+
+  // Fork / Dependabot read-only GITHUB_TOKEN guard in action.yml PR commenter
+  assert.match(actionYml, /isForkPr/);
+  assert.match(actionYml, /status\s*===\s*403/);
+  assert.match(actionYml, /core\.warning\(/);
 });
 
 test('runtime-dispatch convention paths (plugins/webhooks/handlers/jobs) are capped at MEDIUM and blocked in auto mode', () => {

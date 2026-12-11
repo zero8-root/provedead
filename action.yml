@@ -1,6 +1,6 @@
 name: 'provedead Read-Only Scan'
 author: 'zero8-root'
-description: 'Read-only dead-code & runtime-trap screening in CI with JSON/Markdown artifacts and an idempotent PR comment.'
+description: 'Read-only source dead-code & trap scan in CI (0 file edits); uploads report artifacts & optionally comments on PRs.'
 branding:
   icon: 'scissors'
   color: 'green'
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: 'false'
   post-pr-comment:
-    description: 'Post or update a single idempotent PR comment on pull_request events ("true" or "false")'
+    description: 'Post or update a single idempotent PR comment on pull_request events ("true" or "false"); skips cleanly on read-only fork/Dependabot tokens'
     required: false
     default: 'true'
   upload-artifact:
@@ -43,7 +43,7 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Run provedead read-only scan
+    - name: Run provedead read-only source scan
       shell: bash
       env:
         SCAN_DIR: ${{ inputs.working-directory }}
@@ -70,7 +70,7 @@ runs:
 
     - name: Upload provedead scan artifacts
       if: ${{ always() && inputs.upload-artifact == 'true' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: provedead-scan-report
         path: |
@@ -80,26 +80,50 @@ runs:
 
     - name: Post or update PR comment
       if: ${{ always() && github.event_name == 'pull_request' && inputs.post-pr-comment == 'true' }}
-      uses: actions/github-script@v7
+      uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
       env:
         OUT_MD: ${{ runner.temp }}/provedead-scan-report.md
       with:
         script: |
           const fs = require('node:fs');
           if (!fs.existsSync(process.env.OUT_MD)) return;
+          const pr = context.payload.pull_request;
+          const isForkPr = Boolean(
+            pr &&
+            pr.head?.repo?.full_name &&
+            pr.base?.repo?.full_name &&
+            pr.head.repo.full_name !== pr.base.repo.full_name
+          );
+          if (isForkPr && context.eventName === 'pull_request') {
+            core.notice(
+              'Skipping PR comment on fork pull_request (GITHUB_TOKEN is read-only). Scan results remain available in the job summary and workflow artifact.'
+            );
+            return;
+          }
           const marker = '<!-- provedead-pr-scan -->';
           const body = fs.readFileSync(process.env.OUT_MD, 'utf8');
           const { owner, repo } = context.repo;
           const issue_number = context.issue.number;
-          const comments = await github.paginate(github.rest.issues.listComments, {
-            owner,
-            repo,
-            issue_number,
-            per_page: 100
-          });
-          const existing = comments.find((c) => c.body && c.body.includes(marker));
-          if (existing) {
-            await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-          } else {
-            await github.rest.issues.createComment({ owner, repo, issue_number, body });
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+          } catch (err) {
+            const msg = String(err?.message ?? err);
+            if (err?.status === 403 || /resource not accessible by integration|forbidden/i.test(msg)) {
+              core.warning(
+                `Skipping PR comment: GITHUB_TOKEN lacks pull-requests: write permission (${msg}). Scan results remain available in the job summary and workflow artifact.`
+              );
+              return;
+            }
+            throw err;
           }
