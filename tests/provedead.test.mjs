@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.4');
+    assert.equal(ver.stdout, 'provedead 0.5.5');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1546,6 +1546,64 @@ test('board --no-open outputs a clickable file:/// boardUrl alongside boardPath'
     assert.match(parsed.boardUrl, /^file:\/\/\//);
     assert.ok(parsed.boardUrl.endsWith('/audit-board.html'));
     assert.equal(existsSync(outPath), true);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('Next.js App Router reserved exports (generateMetadata, register, GET, revalidate) are classified LOW KEEP_TRAP without exempting ordinary helpers', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/app/api/ping'), { recursive: true });
+    mkdirSync(join(dir, 'src/utils'), { recursive: true });
+
+    writeFileSync(
+      join(dir, 'src/app/layout.tsx'),
+      'export const revalidate = 60;\nexport async function generateMetadata() { return { title: "App" }; }\nexport default function Layout({ children }: any) { return children; }\n'
+    );
+    writeFileSync(
+      join(dir, 'src/instrumentation.ts'),
+      'export function register() { return true; }\n'
+    );
+    writeFileSync(
+      join(dir, 'src/app/api/ping/route.ts'),
+      'export async function GET() { return new Response("ok"); }\n'
+    );
+    writeFileSync(
+      join(dir, 'src/utils/helper.ts'),
+      'export const dynamic = "ordinary-unused-helper";\n'
+    );
+
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add Next.js App Router convention files'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+
+    const findExp = (file, name) => parsed.exportCandidates.find((e) => e.file === file && e.name === name);
+
+    const meta = findExp('src/app/layout.tsx', 'generateMetadata');
+    assert.equal(meta?.confidence, 'LOW');
+    assert.equal(meta?.action, 'KEEP_TRAP');
+    assert.equal(meta?.classification, 'likely-trap');
+
+    const reval = findExp('src/app/layout.tsx', 'revalidate');
+    assert.equal(reval?.confidence, 'LOW');
+    assert.equal(reval?.action, 'KEEP_TRAP');
+
+    const reg = findExp('src/instrumentation.ts', 'register');
+    assert.equal(reg?.confidence, 'LOW');
+    assert.equal(reg?.action, 'KEEP_TRAP');
+
+    const getHandler = findExp('src/app/api/ping/route.ts', 'GET');
+    assert.equal(getHandler?.confidence, 'LOW');
+    assert.equal(getHandler?.action, 'KEEP_TRAP');
+
+    // Ordinary helper outside Next.js convention files must NOT be exempted as a framework trap
+    const ordinary = findExp('src/utils/helper.ts', 'dynamic');
+    assert.equal(ordinary?.confidence, 'MEDIUM');
+    assert.equal(ordinary?.action, 'NEEDS_REVIEW');
   } finally {
     safeRm(dir);
   }
