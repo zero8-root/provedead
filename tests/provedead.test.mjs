@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.4.0');
+    assert.equal(ver.stdout, 'provedead 0.4.1');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -802,5 +802,84 @@ test('tail-truncates huge baseline verification failures cleanly while preservin
     assert.ok(!init.stderr.includes('noise line 1\n'), 'Early noise lines should be trimmed');
   } finally {
     safeRm(dir);
+  }
+});
+
+test('built-in fallback scanner catches isolated mutual dead cycles (A <-> B) without false positives', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'provedead-cycle-'));
+  try {
+    git(['init', '-b', 'main'], dir);
+    git(['config', 'core.autocrlf', 'false'], dir);
+    git(['config', 'user.email', 'test@provedead.local'], dir);
+    git(['config', 'user.name', 'Test'], dir);
+
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'cycle-test', type: 'module', main: './src/index.ts', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2)
+    );
+    writeFileSync(join(dir, 'src/index.ts'), "import { aLive } from './live-a.js';\nconsole.log(aLive());\n");
+    writeFileSync(join(dir, 'src/live-a.ts'), "import { bLive } from './live-b.js';\nexport const aLive = () => bLive();\n");
+    writeFileSync(join(dir, 'src/live-b.ts'), "import { aLive } from './live-a.js';\nexport const bLive = () => typeof aLive;\n");
+    // Isolated dead cycle (0 external callers)
+    writeFileSync(join(dir, 'src/replica-a.ts'), "import { stepB } from './replica-b.js';\nexport const stepA = () => stepB();\n");
+    writeFileSync(join(dir, 'src/replica-b.ts'), "import { stepA } from './replica-a.js';\nexport const stepB = () => stepA();\n");
+
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'init cycle repo'], dir);
+
+    const scan = runProvedead(['scan', '--json'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const json = JSON.parse(scan.stdout);
+    assert.equal(json.scanStatus, 'fallback');
+
+    const deadFiles = json.fileCandidates.filter((c) => c.classification === 'candidate-dead').map((c) => c.file).sort();
+    assert.deepEqual(deadFiles, ['src/replica-a.ts', 'src/replica-b.ts']);
+    assert.ok(!deadFiles.includes('src/live-a.ts'), 'Reachable live cycle must not be flagged dead');
+    assert.ok(!deadFiles.includes('src/live-b.ts'), 'Reachable live cycle must not be flagged dead');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('timeout terminates entire grandchild process tree so spawned background processes cannot survive', async () => {
+  const { dir } = makeTempRepo();
+  const sentinelDir = mkdtempSync(join(tmpdir(), 'provedead-sentinel-'));
+  const sentinelFile = join(sentinelDir, 'grandchild-survived.txt');
+
+  try {
+    writeFileSync(
+      join(dir, 'tests/spawn-grandchild.mjs'),
+      [
+        "import { existsSync } from 'node:fs';",
+        "import { spawn } from 'node:child_process';",
+        "if (!existsSync('src/trigger-grandchild.txt')) process.exit(0);",
+        `const sentinel = ${JSON.stringify(sentinelFile)};`,
+        "const child = spawn(process.execPath, ['-e', 'import(\"node:fs\").then(fs => setTimeout(() => fs.writeFileSync(process.argv[1], \"ALIVE\"), 1800))', sentinel], { stdio: 'ignore' });",
+        "setTimeout(() => { child.kill(); process.exit(0); }, 10_000);"
+      ].join('\n') + '\n'
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add grandchild timeout test'], dir);
+
+    const init = runProvedead(
+      ['init', '--verify', 'node tests/spawn-grandchild.mjs', '--timeout', '1'],
+      dir
+    );
+    assert.equal(init.status, 0, init.stderr);
+
+    writeFileSync(join(dir, 'src/trigger-grandchild.txt'), 'trigger\n');
+    const rev = runProvedead(['commit-cut', '--reason', 'triggers grandchild timeout'], dir);
+    assert.equal(rev.status, 3);
+    const parsed = JSON.parse(rev.stdout);
+    assert.equal(parsed.timedOut, true);
+    assert.equal(parsed.exitCode, 124);
+
+    // Wait longer than the grandchild's 1800ms timer to prove it was actually killed
+    await new Promise((r) => setTimeout(r, 2200));
+    assert.equal(existsSync(sentinelFile), false, 'Grandchild process should have been killed with the process tree');
+  } finally {
+    safeRm(dir);
+    safeRm(sentinelDir);
   }
 });

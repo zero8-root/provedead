@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * provedead v0.4.0 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.4.1 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   closeSync,
@@ -25,7 +25,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -156,7 +156,7 @@ function getHistoryPath() {
   return resolve(homedir(), '.provedead', 'history.jsonl');
 }
 
-function withRepoLock(repoRoot, fn) {
+async function withRepoLock(repoRoot, fn) {
   const lockPath = getGitPath(repoRoot, 'provedead.lock');
   mkdirSync(dirname(lockPath), { recursive: true });
   let fd;
@@ -188,7 +188,7 @@ function withRepoLock(repoRoot, fn) {
   };
   process.once('exit', releaseLock);
   try {
-    return fn();
+    return await fn();
   } finally {
     process.removeListener('exit', releaseLock);
     releaseLock();
@@ -426,27 +426,96 @@ function planVerifyExecution(verifySpec) {
   return { mode: 'shell', command: trimmed };
 }
 
+function killProcessTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
-  const started = Date.now();
-  const plan = planVerifyExecution(verifySpec);
-  const timeout = Math.round(timeoutSec * 1000);
-  const res =
-    plan.mode === 'direct'
-      ? spawnSync(plan.bin, plan.args, { cwd, shell: false, encoding: 'utf8', timeout })
-      : spawnSync(plan.command, { cwd, shell: true, encoding: 'utf8', timeout });
-  const timedOut = Boolean(res.error && res.error.code === 'ETIMEDOUT');
-  const spawnErr = res.error && !timedOut ? res.error.message : '';
-  return {
-    ok: !timedOut && !res.error && res.status === 0,
-    timedOut,
-    mode: plan.mode,
-    status: timedOut ? 124 : (res.status ?? -1),
-    durationMs: Date.now() - started,
-    stdout: (res.stdout ?? '').trim(),
-    stderr: timedOut
-      ? `Verification command timed out after ${timeoutSec}s.`
-      : ((res.stderr ?? '').trim() || spawnErr)
-  };
+  return new Promise((resolvePromise) => {
+    const started = Date.now();
+    const plan = planVerifyExecution(verifySpec);
+    const isWin = process.platform === 'win32';
+    const opts = {
+      cwd,
+      shell: plan.mode === 'shell',
+      detached: !isWin,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    };
+    const child =
+      plan.mode === 'direct'
+        ? spawn(plan.bin, plan.args, opts)
+        : spawn(plan.command, opts);
+
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let spawnErr = '';
+    let settled = false;
+
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk;
+    });
+
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({
+        ok: !timedOut && !spawnErr && code === 0,
+        timedOut,
+        mode: plan.mode,
+        status: timedOut ? 124 : (code ?? -1),
+        durationMs: Date.now() - started,
+        stdout: stdout.trim(),
+        stderr: timedOut
+          ? `Verification command timed out after ${timeoutSec}s (process tree terminated).`
+          : (stderr.trim() || spawnErr)
+      });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      // Safety fallback in case a stdio pipe takes a moment to drain after kill
+      setTimeout(() => finish(124), 500).unref();
+    }, Math.round(timeoutSec * 1000));
+    timer.unref();
+
+    child.on('error', (err) => {
+      spawnErr = err.message;
+      finish(-1);
+    });
+    child.on('close', (code) => {
+      finish(code);
+    });
+  });
 }
 
 function unquoteGitPath(p) {
@@ -914,33 +983,105 @@ function isPackagedFile(rel, pkgObj) {
   return false;
 }
 
+function resolveRelativeModule(scanRoot, fromRel, spec, codeFileSet) {
+  if (!spec || (!spec.startsWith('./') && !spec.startsWith('../'))) return null;
+  const fromDir = dirname(resolve(scanRoot, fromRel));
+  const rawTarget = resolve(fromDir, spec);
+  const relRaw = relative(scanRoot, rawTarget).replace(/\\/g, '/');
+  if (codeFileSet.has(relRaw)) return relRaw;
+  const noExt = relRaw.replace(/\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$/, '');
+  const tryExts = [
+    '.ts',
+    '.tsx',
+    '.mts',
+    '.cts',
+    '.js',
+    '.jsx',
+    '.mjs',
+    '.cjs',
+    '/index.ts',
+    '/index.tsx',
+    '/index.js',
+    '/index.mjs'
+  ];
+  for (const ext of tryExts) {
+    const cand = `${noExt}${ext}`;
+    if (codeFileSet.has(cand)) return cand;
+  }
+  return null;
+}
+
+function findStronglyConnectedComponents(nodes, adjMap) {
+  let index = 0;
+  const indices = new Map();
+  const lowlink = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const sccs = [];
+
+  function strongConnect(v) {
+    indices.set(v, index);
+    lowlink.set(v, index);
+    index += 1;
+    stack.push(v);
+    onStack.add(v);
+
+    for (const w of adjMap.get(v) ?? []) {
+      if (!indices.has(w)) {
+        strongConnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v), lowlink.get(w)));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
+      }
+    }
+
+    if (lowlink.get(v) === indices.get(v)) {
+      const comp = [];
+      let w;
+      do {
+        w = stack.pop();
+        onStack.delete(w);
+        comp.push(w);
+      } while (w !== v);
+      sccs.push(comp);
+    }
+  }
+
+  for (const n of nodes) {
+    if (!indices.has(n)) strongConnect(n);
+  }
+  return sccs;
+}
+
 /**
  * Built-in zero-dependency JS/TS static fallback scanner.
  * Activates automatically when neither local knip nor local eslint is installed,
- * scanning all git-tracked JS/TS files across the repository (no hardcoded `src/` required).
+ * scanning all git-tracked JS/TS files across the repository (no hardcoded `src/` required),
+ * including Tarjan SCC detection for isolated mutual dead cycles (A <-> B).
  */
 function scanJsBuiltIn(scanRoot, trackedFiles, textMap, srcRecords, pkgObj, pkgRaw, configText, fileCandidates, exportCandidates, lintFindings) {
   const nonTestCode = srcRecords.filter((r) => !TEST_OR_CONFIG_FILE_RE.test(r.rel));
   const pkgEntries = parsePackageEntryHints(pkgObj);
   const corpusText = srcRecords.map((r) => r.content).join('\n');
   const dynamicLookup = /\[[^\]]*\$\{|\[[^\]]*\+/.test(corpusText);
+  const flaggedFiles = new Set();
 
-  // 1. Orphan file check across ALL tracked text files (code, tests, manifests, workflows, docs)
+  const matchesPkgEntry = (rel) => {
+    const base = basename(rel);
+    const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
+    return pkgEntries.some((e) => e.includes(rel) || e.includes(base) || (stem.length > 2 && e.includes(`/${stem}.`)));
+  };
+
+  // 1a. Orphan file check across ALL tracked text files (code, tests, manifests, workflows, docs)
   for (const rec of nonTestCode) {
     const rel = rec.rel;
     const base = basename(rel);
     const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
-    const escBase = escapeRegExp(base);
     const escStem = escapeRegExp(stem);
     const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`./]${escStem}(?:\\.[a-z]+)?['"\`]?`) : null;
 
-    let hasRuntimeRef = false;
+    let hasRuntimeRef = matchesPkgEntry(rel);
     const docRefs = [];
-
-    // Direct package.json entrypoint match (main/exports/bin/scripts)
-    if (pkgEntries.some((e) => e.includes(rel) || e.includes(base) || (stem.length > 2 && e.includes(`/${stem}.`)))) {
-      hasRuntimeRef = true;
-    }
 
     if (!hasRuntimeRef) {
       for (const [other, content] of textMap.entries()) {
@@ -967,11 +1108,90 @@ function scanJsBuiltIn(scanRoot, trackedFiles, textMap, srcRecords, pkgObj, pkgR
       if (isPackagedFile(rel, pkgObj)) {
         hints.push('Included in package.json "files" — may be shipped as a standalone hook/plugin/CLI');
       }
+      flaggedFiles.add(rel);
       fileCandidates.push({
         file: rel,
         classification: hints.length > 0 ? 'likely-trap' : 'candidate-dead',
         hints
       });
+    }
+  }
+
+  // 1b. Isolated mutual dead-cycle detection via Tarjan SCC (catches A <-> B with 0 external callers)
+  const codeFileSet = new Set(srcRecords.map((r) => r.rel));
+  const nonTestSet = new Set(nonTestCode.map((r) => r.rel));
+  const adj = new Map();
+  const importSpecRe =
+    /(?:(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\))/g;
+
+  for (const rec of srcRecords) {
+    const stripped = stripJsComments(rec.content);
+    const targets = new Set();
+    importSpecRe.lastIndex = 0;
+    let m;
+    while ((m = importSpecRe.exec(stripped)) !== null) {
+      const spec = m[1] || m[2] || m[3];
+      const resolved = resolveRelativeModule(scanRoot, rec.rel, spec, codeFileSet);
+      if (resolved && resolved !== rec.rel) targets.add(resolved);
+    }
+    adj.set(rec.rel, targets);
+  }
+
+  const nonTestNodes = nonTestCode.map((r) => r.rel);
+  const nonTestAdj = new Map();
+  for (const rel of nonTestNodes) {
+    nonTestAdj.set(
+      rel,
+      Array.from(adj.get(rel) ?? []).filter((t) => nonTestSet.has(t))
+    );
+  }
+
+  const sccs = findStronglyConnectedComponents(nonTestNodes, nonTestAdj);
+  for (const comp of sccs) {
+    if (comp.length < 2) continue;
+    const compSet = new Set(comp);
+
+    // A cycle component is isolated ONLY if ZERO files outside `comp` reference any member,
+    // and ZERO members are entrypoints, packaged files, shebang CLIs, or trap targets.
+    let hasExternalCaller = false;
+    for (const rel of comp) {
+      if (flaggedFiles.has(rel)) {
+        hasExternalCaller = true;
+        break;
+      }
+      const contentSelf = textMap.get(rel) ?? '';
+      if (matchesPkgEntry(rel) || isPackagedFile(rel, pkgObj) || contentSelf.startsWith('#!')) {
+        hasExternalCaller = true;
+        break;
+      }
+      if (detectJsTrapHints(scanRoot, rel, srcRecords, pkgRaw, configText).length > 0) {
+        hasExternalCaller = true;
+        break;
+      }
+      const base = basename(rel);
+      const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
+      const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`./]${escapeRegExp(stem)}(?:\\.[a-z]+)?['"\`]?`) : null;
+      for (const [other, oc] of textMap.entries()) {
+        if (compSet.has(other)) continue;
+        if (oc.includes(rel) || oc.includes(base) || (stemRefRe !== null && stemRefRe.test(oc))) {
+          hasExternalCaller = true;
+          break;
+        }
+      }
+      if (hasExternalCaller) break;
+    }
+
+    if (!hasExternalCaller) {
+      const sorted = [...comp].sort();
+      for (const rel of sorted) {
+        flaggedFiles.add(rel);
+        const peers = sorted.filter((p) => p !== rel).join(', ');
+        fileCandidates.push({
+          file: rel,
+          classification: 'candidate-dead',
+          hints: [`Isolated mutual cycle with ${peers} (0 external references)`]
+        });
+      }
     }
   }
 
@@ -1020,13 +1240,20 @@ function scanJsBuiltIn(scanRoot, trackedFiles, textMap, srcRecords, pkgObj, pkgR
         const isCjsListed = new RegExp(`module\\.exports\\s*=\\s*\\{[\\s\\S]*?\\b${escapeRegExp(sym)}\\b`).test(stripped);
         const minSelf = isCjsListed ? 2 : 1;
         if (selfMatches <= minSelf) {
+          const expHints = [];
+          if (matchesPkgEntry(rec.rel)) {
+            expHints.push('Exported from package.json public entrypoint (verify external consumers)');
+          }
+          if (dynamicLookup) {
+            expHints.push('Repo contains computed bracket property lookups');
+          }
           exportCandidates.push({
             file: rec.rel,
             name: sym,
             line,
             kind: 'export',
-            classification: dynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
-            hints: dynamicLookup ? ['Repo contains computed bracket property lookups'] : []
+            classification: expHints.length > 0 ? 'verify-dynamic-lookup' : 'candidate-dead',
+            hints: expHints
           });
         }
       }
@@ -1129,13 +1356,13 @@ function detectJsTrapHints(scanRoot, filePath, srcRecords, pkgRaw, configJsonTex
   return Array.from(new Set(hints));
 }
 
-function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
+async function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   const pyFiles = collectTextFiles(scanRoot, ['.py']);
   const corpus = pyFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
   const hasDynamicImport = /importlib\.import_module|__import__/.test(corpus);
 
   if (commandExists('ruff')) {
-    const res = runVerifyCommand(['ruff', 'check', '--select', 'F401,F841', '--output-format', 'json', '.'], scanRoot, 60);
+    const res = await runVerifyCommand(['ruff', 'check', '--select', 'F401,F841', '--output-format', 'json', '.'], scanRoot, 60);
     analyzers.ruff = { available: true, exitCode: res.status };
     try {
       const items = JSON.parse(res.stdout || '[]');
@@ -1160,7 +1387,7 @@ function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   }
 
   if (commandExists('vulture')) {
-    const res = runVerifyCommand(['vulture', '.', '--min-confidence', '80'], scanRoot, 60);
+    const res = await runVerifyCommand(['vulture', '.', '--min-confidence', '80'], scanRoot, 60);
     analyzers.vulture = { available: true, exitCode: res.status };
     for (const line of (res.stdout || '').split(/\r?\n/)) {
       const m = line.match(/^(.+?):(\d+):\s+unused\s+(\w+)\s+'([^']+)'/);
@@ -1182,13 +1409,13 @@ function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   }
 }
 
-function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
+async function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   const goFiles = collectTextFiles(scanRoot, ['.go']);
   const corpus = goFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
   const hasReflect = /reflect\.ValueOf|MethodByName|\/\/go:embed/.test(corpus);
 
   if (commandExists('go')) {
-    const res = runVerifyCommand(['go', 'vet', './...'], scanRoot, 90);
+    const res = await runVerifyCommand(['go', 'vet', './...'], scanRoot, 90);
     analyzers.goVet = { available: true, exitCode: res.status };
     for (const line of `${res.stdout}\n${res.stderr}`.split(/\r?\n/)) {
       const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s+(.+)$/);
@@ -1201,7 +1428,7 @@ function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   }
 
   if (commandExists('deadcode')) {
-    const res = runVerifyCommand(['deadcode', './...'], scanRoot, 90);
+    const res = await runVerifyCommand(['deadcode', './...'], scanRoot, 90);
     analyzers.deadcode = { available: true, exitCode: res.status };
     for (const line of (res.stdout || '').split(/\r?\n/)) {
       const m = line.match(/^([^:\s]+\.go):(\d+):\d+:\s+unreachable func:\s+(.+)$/);
@@ -1224,12 +1451,12 @@ function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   }
 }
 
-function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
+async function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
   if (!commandExists('cargo')) {
     analyzers.cargoCheck = { available: false };
     return;
   }
-  const res = runVerifyCommand(['cargo', 'check', '--all-targets', '--message-format=json'], scanRoot, 120);
+  const res = await runVerifyCommand(['cargo', 'check', '--all-targets', '--message-format=json'], scanRoot, 120);
   analyzers.cargoCheck = { available: true, exitCode: res.status };
   for (const line of (res.stdout || '').split(/\r?\n/)) {
     if (!line.startsWith('{')) continue;
@@ -1270,7 +1497,7 @@ function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
   }
 }
 
-function cmdScan(flags) {
+async function cmdScan(flags) {
   const repoRoot = getRepoRoot();
   const cwd = process.cwd();
   const scanRoot =
@@ -1329,7 +1556,7 @@ function cmdScan(flags) {
 
     const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
     if (knipBin) {
-      const res = runVerifyCommand([knipBin, '--reporter', 'json'], scanRoot, 90);
+      const res = await runVerifyCommand([knipBin, '--reporter', 'json'], scanRoot, 90);
       analyzers.knip = { available: true, exitCode: res.status };
       try {
         const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
@@ -1373,7 +1600,7 @@ function cmdScan(flags) {
         ).slice(0, 10);
 
     if (eslintBin && eslintTargets.length > 0) {
-      const res = runVerifyCommand([eslintBin, ...eslintTargets, '--format', 'json'], scanRoot, 90);
+      const res = await runVerifyCommand([eslintBin, ...eslintTargets, '--format', 'json'], scanRoot, 90);
       analyzers.eslint = { available: true, exitCode: res.status };
       try {
         const parsed = JSON.parse(res.stdout || '[]');
@@ -1428,11 +1655,11 @@ function cmdScan(flags) {
       );
     }
   } else if (settings.ecosystem === 'python') {
-    scanPython(scanRoot, analyzers, lintFindings, exportCandidates);
+    await scanPython(scanRoot, analyzers, lintFindings, exportCandidates);
   } else if (settings.ecosystem === 'go') {
-    scanGo(scanRoot, analyzers, exportCandidates, lintFindings);
+    await scanGo(scanRoot, analyzers, exportCandidates, lintFindings);
   } else if (settings.ecosystem === 'rust') {
-    scanRust(scanRoot, analyzers, exportCandidates, lintFindings);
+    await scanRust(scanRoot, analyzers, exportCandidates, lintFindings);
   }
 
   const externalAvailable = Object.entries(analyzers).some(([k, v]) => k !== 'builtin' && v?.available);
@@ -1522,9 +1749,9 @@ function cmdScan(flags) {
   console.log(lines.join('\n'));
 }
 
-function cmdInit(flags) {
+async function cmdInit(flags) {
   const repoRoot = getRepoRoot();
-  withRepoLock(repoRoot, () => {
+  await withRepoLock(repoRoot, async () => {
     const sessionPath = getSessionPath(repoRoot);
     if (existsSync(sessionPath)) {
       fail('A provedead session is already active. Run `receipt --close` or `abort` first.');
@@ -1564,7 +1791,7 @@ function cmdInit(flags) {
     git(['checkout', '-b', cutBranch], repoRoot);
 
     cleanBuildDirs(repoRoot, cleanDirs);
-    const baseline = runVerifyCommand(verifySpec, repoRoot, settings.timeoutSec);
+    const baseline = await runVerifyCommand(verifySpec, repoRoot, settings.timeoutSec);
     if (!baseline.ok) {
       const backup = safeRevertTo(repoRoot, baseSha);
       if (backup.failedBackups.length === 0) {
@@ -1670,9 +1897,9 @@ function warnIfBackupFailed(backup) {
   }
 }
 
-function cmdCommitCut(flags) {
+async function cmdCommitCut(flags) {
   const repoRoot = getRepoRoot();
-  withRepoLock(repoRoot, () => {
+  await withRepoLock(repoRoot, async () => {
     const session = loadSession(repoRoot);
     assertSessionIntegrity(repoRoot, session);
 
@@ -1734,7 +1961,7 @@ function cmdCommitCut(flags) {
 
     cleanBuildDirs(repoRoot, session.cleanDirs ?? []);
     const verifySpec = session.verifySpec ?? session.verifyCmd;
-    const verify = runVerifyCommand(verifySpec, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
+    const verify = await runVerifyCommand(verifySpec, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
     if (!verify.ok) {
       const backup = safeRevertTo(repoRoot, session.lastSha);
       warnIfBackupFailed(backup);
@@ -1878,9 +2105,9 @@ function cmdCommitCut(flags) {
   });
 }
 
-function cmdSkip(flags) {
+async function cmdSkip(flags) {
   const repoRoot = getRepoRoot();
-  withRepoLock(repoRoot, () => {
+  await withRepoLock(repoRoot, () => {
     const session = loadSession(repoRoot);
     const target = typeof flags.target === 'string' ? flags.target.trim() : '';
     const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
@@ -1921,9 +2148,9 @@ function cmdStatus() {
   );
 }
 
-function cmdReceipt(flags) {
+async function cmdReceipt(flags) {
   const repoRoot = getRepoRoot();
-  withRepoLock(repoRoot, () => {
+  await withRepoLock(repoRoot, () => {
     const session = loadSession(repoRoot);
     assertSessionIntegrity(repoRoot, session);
 
@@ -2027,9 +2254,9 @@ function cmdBoard(restArgs) {
   process.exit(res.status ?? 0);
 }
 
-function cmdAbort() {
+async function cmdAbort() {
   const repoRoot = getRepoRoot();
-  withRepoLock(repoRoot, () => {
+  await withRepoLock(repoRoot, () => {
     const session = loadSession(repoRoot);
     const currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
     const baseTarget = session.baseDetached ? session.baseSha : session.baseBranch;
@@ -2107,25 +2334,25 @@ if (flags.version) {
 
 switch (cmd) {
   case 'scan':
-    cmdScan(flags);
+    await cmdScan(flags);
     break;
   case 'init':
-    cmdInit(flags);
+    await cmdInit(flags);
     break;
   case 'commit-cut':
-    cmdCommitCut(flags);
+    await cmdCommitCut(flags);
     break;
   case 'skip':
-    cmdSkip(flags);
+    await cmdSkip(flags);
     break;
   case 'status':
     cmdStatus();
     break;
   case 'receipt':
-    cmdReceipt(flags);
+    await cmdReceipt(flags);
     break;
   case 'abort':
-    cmdAbort();
+    await cmdAbort();
     break;
   default:
     console.error(`[provedead] Unknown command: "${cmd}". Run with --help for usage.`);

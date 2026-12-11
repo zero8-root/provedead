@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.0-0f172a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.4.1-0f172a">
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155">
@@ -65,9 +65,9 @@ Measured on our neutral 22-file TypeScript fixture ([benchmarks/README.md](./ben
 | :--- | :--- | :---: | :--- | :--- |
 | **`knip --fix` + `eslint --fix`** *(fair `knip.json`)* | **FAILED** — broke unit tests + 4 hidden runtime traps (`tsc` still passed) | 33% | Dirty on `main` | Manual |
 | **Stock AI Agent** *(`flash`, no skill, `n=10`)* | Passed 10/10 runs | 100% | **Dirty on `main` (`0` commits in 10/10 runs)** | Manual |
-| **`provedead`** *(`flash` + `SKILL.md` + `provedead.mjs`)* | **Passed (`11/11`)** | **100%** | **Isolated branch + 7 atomic commits + locked test/config paths** | **2-line `Undo all`** |
+| **`provedead`** *(`flash` + `SKILL.md` + `provedead.mjs` + local `knip`/`eslint`, `n=1` E2E)* | **Passed (`11/11`)** | **100%** | **Isolated branch + 7 atomic commits + locked test/config paths** | **2-line `Undo all`** |
 
-> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. It exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local history tracking (`board`).
+> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. The `provedead` row is an **`n=1` end-to-end workflow verification** using local `knip`/`eslint` + agent triage (not a statistical comparison against stock `n=10`, and not from the built-in fallback scanner alone). `provedead` exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local history tracking (`board`).
 
 ---
 
@@ -151,7 +151,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.4.0
+      - uses: zero8-root/provedead@v0.4.1
         with:
           post-pr-comment: 'true'
           upload-artifact: 'true'
@@ -171,13 +171,13 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 - **Build, lint & framework configs:** `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs
 - **CI, infra, secrets & migrations:** `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/`
 
-**Runtime safety hardening (`v0.4.0`):**
+**Runtime safety hardening (`v0.4.1`):**
 
-- **Zero-dep fallback & repo-wide discovery:** `provedead scan` works out of the box on JS/TS repos even without `knip`/`eslint` or a `src/` folder (scanning all git-tracked code, manifests, workflows, and docs via `git ls-files`), and prints an explicit `UNSCANNED` warning whenever no local analyzer is available rather than a misleading `0`.
+- **Zero-dep fallback & repo-wide discovery:** `provedead scan` works across any repo layout via `git ls-files` (no `src/` folder required). When local `knip`/`eslint` are absent on JS/TS repos, its built-in fallback scanner acts as a zero-dep heuristic starting point (orphan files, Tarjan SCC isolated mutual dead cycles `A ↔ B`, unused runtime exports, unused imports/local functions) and prints an explicit `FALLBACK` or `UNSCANNED` status—install local `knip`/`eslint` for full AST precision.
 - **Verified zero-loss backup rollback:** On failed verify or timeout, tracked files revert via `git reset --hard`, while untracked files are moved into `.git/provedead-backups/<timestamp>/` with backup integrity verification—if backup fails for any file, the original is **never deleted** and `git clean -fd` is skipped.
 - **Explicit git staging (no blind `git add -A`):** Stages only the verified pre-cut file list (`git add -- <files>`), verifies the staged diff before committing, supports optional `--files` scope locking, and rejects verify-generated untracked files instead of silently committing them.
 - **Symlink-hardened `--clean`:** Walks every path segment with `lstatSync` + `realpathSync` (at `init` and again before each clean), rejecting any symlink component, outside-repo escape, or git-tracked directory.
-- **Direct execution (`shell: false`), tail logs, timeout & repo lock:** Runs array `verify` specs (e.g. `["node", "tests/app.test.mjs"]`) and simple single commands directly via `shell: false`, tail-truncates oversized failure logs (last 40 lines), enforces configurable `--timeout <sec>` (default `300s`), and uses `.git/provedead.lock` to prevent concurrent corruption.
+- **Direct execution (`shell: false`), process-tree timeout kill, tail logs & repo lock:** Runs array `verify` specs (e.g. `["node", "tests/app.test.mjs"]`) and simple single commands directly via `shell: false`, kills the **entire spawned process tree** on `--timeout <sec>` (`taskkill /T /F` on Windows, negative-PID process group kill on POSIX) so grandchild processes cannot linger, tail-truncates oversized failure logs (last 40 lines), and uses `.git/provedead.lock` to prevent concurrent corruption.
 
 <details>
 <summary><strong>Optional: Advanced CLI flags &amp; <code>.provedead.json</code> config</strong></summary>
@@ -225,7 +225,7 @@ Or save repo defaults once in `.provedead.json` (`verify` accepts a string or di
 npm test
 ```
 
-Runs 24 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), built-in zero-dep JS/TS fallback scanner (non-`src/` repos), multi-language `scan` (JS/TS, Python, Go, Rust), honest `UNSCANNED` reporting, `.provedead.json` lock, symlink escape protection, verified untracked-file backup & failure preservation on rollback, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, tail-truncated failure logs, verification timeout, concurrent repo lock, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
+Runs 26 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), built-in zero-dep JS/TS fallback scanner (non-`src/` repos + Tarjan SCC dead-cycle detection), multi-language `scan` (JS/TS, Python, Go, Rust), honest `UNSCANNED` reporting, `.provedead.json` lock, symlink escape protection, verified untracked-file backup & failure preservation on rollback, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, tail-truncated failure logs, full process-tree grandchild termination on timeout, concurrent repo lock, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 

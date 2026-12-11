@@ -22,6 +22,7 @@ This folder contains the neutral JS/TS trap fixture, hidden runtime checks, dete
 1. Blindly running `knip --fix --allow-remove-files` broke 4–5 hidden runtime features and unit tests even with a fair `knip.json`, while `tsc` still compiled cleanly.
 2. On a small 22-file fixture, a stock `flash` agent **already achieves 10/10 runtime accuracy and 100% recall without any skill**—so `provedead` does **not** claim to outsmart modern models on small codebases.
 3. What stock agents consistently skipped (**10/10 runs**) is git & verification hygiene: isolating work off `main`, committing atomically per verified cut, mechanically protecting test/config files, and producing a real receipt with a verified undo command. That harness is what `provedead` provides.
+4. **Scope caveat:** The `provedead` E2E run above is **`n=1`** (using local `knip`/`eslint` + agent triage) to verify the full workflow end-to-end—it is not a statistical sample against stock `n=10`, and `100%` recall comes from local AST analyzers + agent triage, not from the built-in zero-dep fallback scanner alone.
 
 ## Reproduce Locally
 
