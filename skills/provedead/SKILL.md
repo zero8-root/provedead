@@ -71,9 +71,9 @@ For **each** single logical target (one dead file, one dead cycle pair, or one f
      --reason "<concrete reachability/reference evidence>"
    ```
 3. Handle the exit code strictly:
-   - **`0` (committed):** Cut passed verification and was committed atomically. Move to the next target.
+   - **`0` (committed):** Cut passed verification, staged only the explicit pre-verify cut files (rejecting verify-generated junk), and committed atomically. Move to the next target.
    - **`2` (blocked):** A protected path was touched and reverted. Do not retry by altering tests/configs; move on.
-   - **`3` (reverted):** Verification failed or timed out; the harness reverted tracked files via `git reset --hard` and backed up any untracked files to `.git/provedead-backups/<timestamp>/`. Do not hack unrelated code to force a deletion; move on.
+   - **`3` (reverted):** Verification failed, timed out, or dirtied the tree with new files; tracked files reverted via `git reset --hard` and untracked files were backed up with integrity verification to `.git/provedead-backups/<timestamp>/` (never deleted if backup fails). Do not hack unrelated code to force a deletion; move on.
 4. For analyzer false positives you intentionally preserved, log them for the receipt:
    ```bash
    node <path-to-this-skill>/scripts/provedead.mjs skip \

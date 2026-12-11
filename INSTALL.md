@@ -84,7 +84,7 @@ Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--pro
 Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
 
 ```yaml
-- uses: zero8-root/provedead@v0.3.0
+- uses: zero8-root/provedead@v0.3.1
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'

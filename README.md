@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.0-0f172a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.1-0f172a">
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155">
@@ -149,7 +149,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.3.0
+      - uses: zero8-root/provedead@v0.3.1
         with:
           post-pr-comment: 'true'
           upload-artifact: 'true'
@@ -169,11 +169,12 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 - **Build, lint & framework configs:** `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs
 - **CI, infra, secrets & migrations:** `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/`
 
-**Runtime safety hardening (`v0.3.0`):**
+**Runtime safety hardening (`v0.3.1`):**
 
-- **Zero-loss backup rollback:** On failed verify or timeout, tracked files revert via `git reset --hard`, while any untracked files are moved safely into `.git/provedead-backups/<timestamp>/` instead of being permanently deleted.
+- **Verified zero-loss backup rollback:** On failed verify or timeout, tracked files revert via `git reset --hard`, while untracked files are moved into `.git/provedead-backups/<timestamp>/` with backup integrity verification—if backup fails for any file, the original is **never deleted** and `git clean -fd` is skipped.
+- **Explicit git staging (no blind `git add -A`):** Stages only the verified pre-cut file list (`git add -- <files>`), verifies the staged diff before committing, supports optional `--files` scope locking, and rejects verify-generated untracked files instead of silently committing them.
 - **Symlink-hardened `--clean`:** Walks every path segment with `lstatSync` + `realpathSync` (at `init` and again before each clean), rejecting any symlink component, outside-repo escape, or git-tracked directory.
-- **Timeout & concurrent lock:** Configurable `--timeout <sec>` (default `300s`) catches hung test commands cleanly, and `.git/provedead.lock` prevents overlapping sessions from corrupting git state.
+- **Direct execution (`shell: false`), timeout & repo lock:** Runs array `verify` specs (e.g. `["node", "tests/app.test.mjs"]`) and simple single commands directly via `shell: false`, enforces configurable `--timeout <sec>` (default `300s`), and uses `.git/provedead.lock` to prevent concurrent corruption.
 
 <details>
 <summary><strong>Optional: Advanced CLI flags &amp; <code>.provedead.json</code> config</strong></summary>
@@ -184,17 +185,17 @@ Most users never need CLI flags—`provedead` reads `.provedead.json` or auto-de
 | :--- | :--- |
 | `node provedead.mjs scan` | `--json` |
 | `node provedead.mjs init` | `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--timeout <sec>`, `--allow-detached` |
-| `node provedead.mjs commit-cut` | `--reason "<evidence>"` (required), `--target "<name>"` |
+| `node provedead.mjs commit-cut` | `--reason "<evidence>"` (required), `--target "<name>"`, `--files "<a,b>"` |
 | `node provedead.mjs skip` | `--target "<name>"`, `--reason "<why live>"` |
 | `node provedead.mjs receipt` | `--json`, `--close`, `--no-history` |
 | `node provedead.mjs board` | `--input "<file.jsonl>"`, `--out "<file.html>"`, `--no-open` |
 | `node provedead.mjs abort` | *(restores base branch &amp; cleans stale sessions)* |
 
-Or save repo defaults once in `.provedead.json`:
+Or save repo defaults once in `.provedead.json` (`verify` accepts a string or direct argv array for `shell: false`):
 
 ```json
 {
-  "verify": "pnpm run build && pnpm test",
+  "verify": ["pnpm", "test"],
   "clean": ["dist"],
   "protect": ["src/billing"],
   "timeoutSec": 300
@@ -221,7 +222,7 @@ Or save repo defaults once in `.provedead.json`:
 npm test
 ```
 
-Runs 18 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), multi-language `scan` (JS/TS, Python, Go, Rust), `.provedead.json` lock, symlink escape protection, non-destructive untracked-file backup on rollback, verification timeout, concurrent repo lock, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
+Runs 21 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), multi-language `scan` (JS/TS, Python, Go, Rust), `.provedead.json` lock, symlink escape protection, verified untracked-file backup & failure preservation on rollback, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, verification timeout, concurrent repo lock, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 

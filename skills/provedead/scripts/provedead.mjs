@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.3.0 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.3.1 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -84,12 +84,13 @@ Commands (no flags required when auto-detectable or configured via .provedead.js
               Verify clean tree & passing baseline, then create isolated provedead/cut-* branch.
               Reads .provedead.json or auto-detects verify/clean (npm/pnpm/yarn/bun/pytest/go/cargo).
 
-  commit-cut  --reason "<evidence>" [--target "<label>"]
-              Check HEAD integrity & protected paths, safely clean build dirs (symlink-protected),
-              run verify with timeout:
-              - PASS (exit 0): commit atomically with evidence trailers.
+  commit-cut  --reason "<evidence>" [--target "<label>"] [--files "<a,b>"]
+              Check HEAD integrity, scope (--files), & protected paths, safely clean build dirs
+              (symlink-protected), run verify with timeout (direct shell:false when possible):
+              - PASS (exit 0): stage ONLY pre-verify cut files (rejecting verify-generated files)
+                and commit atomically with evidence trailers.
               - Protected path touched (exit 2): revert tracked files + back up untracked files.
-              - Verify failed / timed out (exit 3): revert tracked files + back up untracked files.
+              - Verify failed / timed out / dirtied tree (exit 3): revert tracked files + back up untracked files.
 
   skip        --target "<label>" --reason "<why live>"
               Record an analyzer false positive that was intentionally kept.
@@ -236,9 +237,21 @@ function loadProjectConfig(repoRoot) {
       parsed.timeoutSec !== undefined && Number.isFinite(Number(parsed.timeoutSec))
         ? Number(parsed.timeoutSec)
         : null;
+    let verify = null;
+    if (typeof parsed.verify === 'string') {
+      verify = parsed.verify.trim() || null;
+    } else if (Array.isArray(parsed.verify)) {
+      const parts = parsed.verify.map((p) => (typeof p === 'string' ? p.trim() : '')).filter(Boolean);
+      if (parts.length !== parsed.verify.length || parts.length === 0) {
+        fail('Invalid `verify` array in .provedead.json: every element must be a non-empty string.');
+      }
+      verify = parts;
+    } else if (parsed.verify !== undefined && parsed.verify !== null) {
+      fail('Invalid `verify` in .provedead.json: must be a string or an array of strings.');
+    }
     return {
       path: configPath,
-      verify: typeof parsed.verify === 'string' ? parsed.verify.trim() : null,
+      verify,
       clean: Array.isArray(parsed.clean) ? parsed.clean.map(String) : parseListFlag(parsed.clean),
       protect: Array.isArray(parsed.protect) ? parsed.protect.map(String) : parseListFlag(parsed.protect),
       timeoutSec
@@ -377,24 +390,62 @@ function resolveEffectiveSettings(projectDir, repoRoot, flags) {
   };
 }
 
-function runShellCommand(command, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
+const SHELL_META_RE = /[&|;<>()$`"'\\*?!~#\r\n]/;
+const WIN_SHELL_DANGEROUS_RE = /[&|;<>()$`"'\r\n]/;
+const WIN_BATCH_BIN_RE = /(\.(cmd|bat)$|^(npm|pnpm|yarn|npx)$)/i;
+
+function formatVerifyDisplay(verifySpec) {
+  if (!verifySpec) return '';
+  if (Array.isArray(verifySpec)) return verifySpec.join(' ');
+  return String(verifySpec).trim();
+}
+
+function planVerifyExecution(verifySpec) {
+  const win = process.platform === 'win32';
+  if (Array.isArray(verifySpec)) {
+    const [bin, ...args] = verifySpec;
+    // On Windows Node >= 20.12.2, spawning .cmd/.bat with shell:false throws EINVAL;
+    // keep shell:false for all native executables and all POSIX binaries.
+    if (win && WIN_BATCH_BIN_RE.test(bin)) {
+      if (verifySpec.some((part) => WIN_SHELL_DANGEROUS_RE.test(part))) {
+        fail('Refusing verify array containing shell metacharacters with a Windows batch wrapper.');
+      }
+      const quoted = verifySpec.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
+      return { mode: 'shell', command: quoted };
+    }
+    return { mode: 'direct', bin, args };
+  }
+
+  const trimmed = String(verifySpec ?? '').trim();
+  if (trimmed && !SHELL_META_RE.test(trimmed)) {
+    const parts = trimmed.split(/\s+/).filter(Boolean);
+    if (parts.length > 0 && !(win && WIN_BATCH_BIN_RE.test(parts[0]))) {
+      return { mode: 'direct', bin: parts[0], args: parts.slice(1) };
+    }
+  }
+  return { mode: 'shell', command: trimmed };
+}
+
+function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
   const started = Date.now();
-  const res = spawnSync(command, {
-    cwd,
-    shell: true,
-    encoding: 'utf8',
-    timeout: Math.round(timeoutSec * 1000)
-  });
+  const plan = planVerifyExecution(verifySpec);
+  const timeout = Math.round(timeoutSec * 1000);
+  const res =
+    plan.mode === 'direct'
+      ? spawnSync(plan.bin, plan.args, { cwd, shell: false, encoding: 'utf8', timeout })
+      : spawnSync(plan.command, { cwd, shell: true, encoding: 'utf8', timeout });
   const timedOut = Boolean(res.error && res.error.code === 'ETIMEDOUT');
+  const spawnErr = res.error && !timedOut ? res.error.message : '';
   return {
-    ok: !timedOut && res.status === 0,
+    ok: !timedOut && !res.error && res.status === 0,
     timedOut,
+    mode: plan.mode,
     status: timedOut ? 124 : (res.status ?? -1),
     durationMs: Date.now() - started,
     stdout: (res.stdout ?? '').trim(),
     stderr: timedOut
       ? `Verification command timed out after ${timeoutSec}s.`
-      : (res.stderr ?? '').trim()
+      : ((res.stderr ?? '').trim() || spawnErr)
   };
 }
 
@@ -536,46 +587,101 @@ function findProtectedViolations(files, extraProtects = []) {
   });
 }
 
+function verifyBackupIntegrity(dst, expectedSize) {
+  try {
+    const dstStat = lstatSync(dst);
+    if (expectedSize !== null && dstStat.isFile() && dstStat.size !== expectedSize) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Safe rollback: restores tracked files via `git reset --hard <sha>`, and instead of
  * permanently destroying untracked files with `git clean -fd`, moves them into a
- * recovery folder inside `.git/provedead-backups/<timestamp>/` so unrelated work is never lost.
+ * verified recovery folder inside `.git/provedead-backups/<timestamp>/`.
+ * If backup fails or cannot be verified for any file, that original file is NEVER deleted
+ * and `git clean -fd` is skipped so unrelated user data is never lost.
  */
 function safeRevertTo(repoRoot, sha) {
   const { untracked } = getWorkingTreeEntries(repoRoot);
   let backupDir = null;
   const backedUp = [];
+  const failedBackups = [];
 
   if (untracked.length > 0) {
     const stamp = `${makeTimestamp()}-${process.pid}`;
     backupDir = getGitPath(repoRoot, `provedead-backups/${stamp}`);
-    mkdirSync(backupDir, { recursive: true });
+    let dirReady = false;
+    let dirErrMsg = '';
+    try {
+      mkdirSync(backupDir, { recursive: true });
+      dirReady = true;
+    } catch (err) {
+      dirErrMsg = err instanceof Error ? err.message : String(err);
+    }
+
     for (const rel of untracked) {
       const src = resolve(repoRoot, rel);
-      if (!existsSync(src)) continue;
-      const dst = resolve(backupDir, rel);
-      mkdirSync(dirname(dst), { recursive: true });
+      let srcStat;
       try {
-        renameSync(src, dst);
-        backedUp.push(rel);
+        srcStat = lstatSync(src);
       } catch {
-        // Fallback if cross-device or locked: copy into backup then remove original
+        continue;
+      }
+
+      if (!dirReady) {
+        failedBackups.push({ file: rel, error: `Could not create backup directory: ${dirErrMsg}` });
+        continue;
+      }
+
+      const expectedSize = srcStat.isFile() ? srcStat.size : null;
+      const dst = resolve(backupDir, rel);
+      try {
+        mkdirSync(dirname(dst), { recursive: true });
+        renameSync(src, dst);
+        if (!verifyBackupIntegrity(dst, expectedSize)) {
+          throw new Error('Backup integrity check failed after move.');
+        }
+        backedUp.push(rel);
+      } catch (renameErr) {
+        // Cross-device or lock fallback: copy -> verify integrity -> ONLY THEN remove original.
         try {
-          cpSync(src, dst, { recursive: true });
+          mkdirSync(dirname(dst), { recursive: true });
+          cpSync(src, dst, { recursive: true, force: true });
+          if (!verifyBackupIntegrity(dst, expectedSize)) {
+            throw new Error('Backup copy integrity verification failed (size mismatch or missing).');
+          }
           rmSync(src, { recursive: true, force: true });
           backedUp.push(rel);
-        } catch {
-          rmSync(src, { recursive: true, force: true });
+        } catch (copyErr) {
+          // CRITICAL: Never delete `src` when backup fails! Leave original file intact.
+          const msg = copyErr instanceof Error ? copyErr.message : String(renameErr);
+          failedBackups.push({ file: rel, error: msg });
         }
       }
     }
   }
 
+  // `git reset --hard` only reverts tracked files; it never removes untracked files.
   git(['reset', '--hard', sha], repoRoot);
-  // Clean any leftover empty untracked directories only
-  git(['clean', '-fd'], repoRoot);
 
-  return { backupDir: backedUp.length > 0 ? backupDir : null, backedUp };
+  // Only prune empty leftover untracked directories when ZERO untracked files remain and ZERO backups failed.
+  if (failedBackups.length === 0) {
+    const remaining = getWorkingTreeEntries(repoRoot).untracked;
+    if (remaining.length === 0) {
+      git(['clean', '-fd'], repoRoot);
+    }
+  }
+
+  return {
+    backupDir: backedUp.length > 0 ? backupDir : null,
+    backedUp,
+    failedBackups
+  };
 }
 
 function getNumstat(repoRoot, fromRef, toRef) {
@@ -782,7 +888,7 @@ function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   const hasDynamicImport = /importlib\.import_module|__import__/.test(corpus);
 
   if (commandExists('ruff')) {
-    const res = runShellCommand('ruff check --select F401,F841 --output-format json .', scanRoot, 60);
+    const res = runVerifyCommand(['ruff', 'check', '--select', 'F401,F841', '--output-format', 'json', '.'], scanRoot, 60);
     analyzers.ruff = { available: true, exitCode: res.status };
     try {
       const items = JSON.parse(res.stdout || '[]');
@@ -807,7 +913,7 @@ function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   }
 
   if (commandExists('vulture')) {
-    const res = runShellCommand('vulture . --min-confidence 80', scanRoot, 60);
+    const res = runVerifyCommand(['vulture', '.', '--min-confidence', '80'], scanRoot, 60);
     analyzers.vulture = { available: true, exitCode: res.status };
     for (const line of (res.stdout || '').split(/\r?\n/)) {
       const m = line.match(/^(.+?):(\d+):\s+unused\s+(\w+)\s+'([^']+)'/);
@@ -835,7 +941,7 @@ function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   const hasReflect = /reflect\.ValueOf|MethodByName|\/\/go:embed/.test(corpus);
 
   if (commandExists('go')) {
-    const res = runShellCommand('go vet ./...', scanRoot, 90);
+    const res = runVerifyCommand(['go', 'vet', './...'], scanRoot, 90);
     analyzers.goVet = { available: true, exitCode: res.status };
     for (const line of `${res.stdout}\n${res.stderr}`.split(/\r?\n/)) {
       const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s+(.+)$/);
@@ -848,7 +954,7 @@ function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   }
 
   if (commandExists('deadcode')) {
-    const res = runShellCommand('deadcode ./...', scanRoot, 90);
+    const res = runVerifyCommand(['deadcode', './...'], scanRoot, 90);
     analyzers.deadcode = { available: true, exitCode: res.status };
     for (const line of (res.stdout || '').split(/\r?\n/)) {
       const m = line.match(/^([^:\s]+\.go):(\d+):\d+:\s+unreachable func:\s+(.+)$/);
@@ -876,7 +982,7 @@ function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
     analyzers.cargoCheck = { available: false };
     return;
   }
-  const res = runShellCommand('cargo check --all-targets --message-format=json', scanRoot, 120);
+  const res = runVerifyCommand(['cargo', 'check', '--all-targets', '--message-format=json'], scanRoot, 120);
   analyzers.cargoCheck = { available: true, exitCode: res.status };
   for (const line of (res.stdout || '').split(/\r?\n/)) {
     if (!line.startsWith('{')) continue;
@@ -949,7 +1055,7 @@ function cmdScan(flags) {
 
     const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
     if (knipBin) {
-      const res = runShellCommand(`"${knipBin}" --reporter json`, scanRoot, 90);
+      const res = runVerifyCommand([knipBin, '--reporter', 'json'], scanRoot, 90);
       analyzers.knip = { available: true, exitCode: res.status };
       try {
         const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
@@ -983,7 +1089,7 @@ function cmdScan(flags) {
 
     const eslintBin = findLocalBin(scanRoot, repoRoot, 'eslint');
     if (eslintBin && existsSync(resolve(scanRoot, 'src'))) {
-      const res = runShellCommand(`"${eslintBin}" src --format json`, scanRoot, 90);
+      const res = runVerifyCommand([eslintBin, 'src', '--format', 'json'], scanRoot, 90);
       analyzers.eslint = { available: true, exitCode: res.status };
       try {
         const parsed = JSON.parse(res.stdout || '[]');
@@ -1028,6 +1134,9 @@ function cmdScan(flags) {
     scanRust(scanRoot, analyzers, exportCandidates, lintFindings);
   }
 
+  const verifyDisplay = formatVerifyDisplay(settings.verify) || null;
+  const verifyMode = settings.verify ? planVerifyExecution(settings.verify).mode : null;
+
   const report = {
     version: VERSION,
     repoRoot,
@@ -1035,7 +1144,8 @@ function cmdScan(flags) {
     ecosystem: settings.ecosystem,
     packageManager: settings.packageManager,
     detected: {
-      verify: settings.verify,
+      verify: verifyDisplay,
+      verifyMode,
       verifySource: settings.verifySource,
       cleanDirs: settings.cleanRaw,
       extraProtects: settings.protect,
@@ -1066,7 +1176,7 @@ function cmdScan(flags) {
   const lines = [
     `PROVEDEAD SCAN (read-only) — ${basename(scanRoot)} [${settings.ecosystem}${settings.packageManager ? '/' + settings.packageManager : ''}]`,
     '────────────────────────────────────────────────────────────',
-    `Verify:    ${settings.verify ?? '(none detected — pass --verify)'} [${settings.verifySource}, timeout ${settings.timeoutSec}s]`,
+    `Verify:    ${verifyDisplay ?? '(none detected — pass --verify)'} [${settings.verifySource}, mode ${verifyMode ?? 'n/a'}, timeout ${settings.timeoutSec}s]`,
     `Clean:     ${settings.cleanRaw.length ? settings.cleanRaw.join(', ') : '(none)'}`,
     `Analyzers: ${analyzerSummary || '(none)'}`,
     `Summary:   ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export/symbol(s), ${report.summary.lintFindings} lint finding(s)`
@@ -1107,8 +1217,9 @@ function cmdInit(flags) {
     }
 
     const settings = resolveEffectiveSettings(repoRoot, repoRoot, flags);
-    const verifyCmd = settings.verify;
-    if (!verifyCmd || typeof verifyCmd !== 'string' || !verifyCmd.trim()) {
+    const verifySpec = settings.verify;
+    const verifyCmd = formatVerifyDisplay(verifySpec);
+    if (!verifySpec || !verifyCmd) {
       fail(
         'Could not auto-detect a verification command. Add `.provedead.json` or pass `--verify "<cmd>"`.'
       );
@@ -1116,6 +1227,7 @@ function cmdInit(flags) {
     if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(verifyCmd))) {
       fail(`Refusing trivial verification command: "${verifyCmd}". Provide a real build/test command.`);
     }
+    const verifyPlan = planVerifyExecution(verifySpec);
 
     const dirty = getWorkingTreeFiles(repoRoot);
     if (dirty.length > 0) {
@@ -1138,11 +1250,13 @@ function cmdInit(flags) {
     git(['checkout', '-b', cutBranch], repoRoot);
 
     cleanBuildDirs(repoRoot, cleanDirs);
-    const baseline = runShellCommand(verifyCmd, repoRoot, settings.timeoutSec);
+    const baseline = runVerifyCommand(verifySpec, repoRoot, settings.timeoutSec);
     if (!baseline.ok) {
-      safeRevertTo(repoRoot, baseSha);
-      git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
-      git(['branch', '-D', cutBranch], repoRoot);
+      const backup = safeRevertTo(repoRoot, baseSha);
+      if (backup.failedBackups.length === 0) {
+        git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
+        git(['branch', '-D', cutBranch], repoRoot);
+      }
       fail(
         `Baseline verification ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baseline.stderr || baseline.stdout}`
       );
@@ -1150,9 +1264,11 @@ function cmdInit(flags) {
 
     const postBaselineDirty = getWorkingTreeFiles(repoRoot);
     if (postBaselineDirty.length > 0) {
-      safeRevertTo(repoRoot, baseSha);
-      git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
-      git(['branch', '-D', cutBranch], repoRoot);
+      const backup = safeRevertTo(repoRoot, baseSha);
+      if (backup.failedBackups.length === 0) {
+        git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
+        git(['branch', '-D', cutBranch], repoRoot);
+      }
       fail(
         `Baseline verification dirtied the working tree (${postBaselineDirty.join(', ')}). Fix build/gitignore before cutting.`
       );
@@ -1168,7 +1284,9 @@ function cmdInit(flags) {
       baseSha,
       cutBranch,
       lastSha: baseSha,
+      verifySpec,
       verifyCmd,
+      verifyMode: verifyPlan.mode,
       verifySource: settings.verifySource,
       timeoutSec: settings.timeoutSec,
       cleanDirs,
@@ -1194,6 +1312,7 @@ function cmdInit(flags) {
           baseSha,
           cutBranch,
           verifyCmd,
+          verifyMode: verifyPlan.mode,
           verifySource: settings.verifySource,
           timeoutSec: settings.timeoutSec,
           cleanDirs,
@@ -1223,6 +1342,19 @@ function assertSessionIntegrity(repoRoot, session) {
   }
 }
 
+function normalizeRelPath(p) {
+  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+function warnIfBackupFailed(backup) {
+  if (backup.failedBackups && backup.failedBackups.length > 0) {
+    const names = backup.failedBackups.map((f) => f.file).join(', ');
+    console.error(
+      `[provedead] WARNING: Backup failed for untracked file(s) (${names}). Original file(s) were preserved intact without deletion.`
+    );
+  }
+}
+
 function cmdCommitCut(flags) {
   const repoRoot = getRepoRoot();
   withRepoLock(repoRoot, () => {
@@ -1235,17 +1367,30 @@ function cmdCommitCut(flags) {
     }
     const target = typeof flags.target === 'string' ? flags.target.trim() : '';
 
-    const changedFiles = getWorkingTreeFiles(repoRoot);
-    if (changedFiles.length === 0) {
+    const preVerifyFiles = getWorkingTreeFiles(repoRoot);
+    if (preVerifyFiles.length === 0) {
       fail('No working-tree changes detected to verify or commit.');
     }
 
-    const violations = findProtectedViolations(changedFiles, session.extraProtects ?? []);
+    // Optional explicit cut scope: refuse unrelated files WITHOUT deleting or reverting them.
+    const approvedScope = parseListFlag(flags.files).map(normalizeRelPath);
+    if (approvedScope.length > 0) {
+      const approvedSet = new Set(approvedScope);
+      const outOfScope = preVerifyFiles.filter((f) => !approvedSet.has(normalizeRelPath(f)));
+      if (outOfScope.length > 0) {
+        fail(
+          `Out-of-scope working-tree file(s) detected (${outOfScope.join(', ')}) outside --files scope (${approvedScope.join(', ')}). Refusing to commit or discard unrelated edits.`
+        );
+      }
+    }
+
+    const violations = findProtectedViolations(preVerifyFiles, session.extraProtects ?? []);
     if (violations.length > 0) {
       const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
       session.blocked.push({
         at: new Date().toISOString(),
-        target: target || changedFiles.join(', '),
+        target: target || preVerifyFiles.join(', '),
         reason,
         violations,
         backupDir: backup.backupDir
@@ -1259,7 +1404,11 @@ function cmdCommitCut(flags) {
             violations,
             backupDir: backup.backupDir,
             backedUpUntracked: backup.backedUp,
-            message: 'Protected path touched. Tracked edits reverted; any untracked files were backed up.'
+            backupFailed: backup.failedBackups,
+            message:
+              backup.failedBackups.length > 0
+                ? 'Protected path touched. Tracked edits reverted; backup failed for some untracked files, which were preserved intact.'
+                : 'Protected path touched. Tracked edits reverted; any untracked files were backed up.'
           },
           null,
           2
@@ -1269,14 +1418,16 @@ function cmdCommitCut(flags) {
     }
 
     cleanBuildDirs(repoRoot, session.cleanDirs ?? []);
-    const verify = runShellCommand(session.verifyCmd, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
+    const verifySpec = session.verifySpec ?? session.verifyCmd;
+    const verify = runVerifyCommand(verifySpec, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
     if (!verify.ok) {
       const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
       const entry = {
         at: new Date().toISOString(),
-        target: target || changedFiles.join(', '),
+        target: target || preVerifyFiles.join(', '),
         reason,
-        files: changedFiles,
+        files: preVerifyFiles,
         timedOut: verify.timedOut,
         exitCode: verify.status,
         backupDir: backup.backupDir,
@@ -1291,9 +1442,10 @@ function cmdCommitCut(flags) {
             timedOut: verify.timedOut,
             revertedTo: session.lastSha,
             exitCode: verify.status,
-            files: changedFiles,
+            files: preVerifyFiles,
             backupDir: backup.backupDir,
             backedUpUntracked: backup.backedUp,
+            backupFailed: backup.failedBackups,
             errorSnippet: entry.errorSnippet
           },
           null,
@@ -1307,6 +1459,7 @@ function cmdCommitCut(flags) {
     const postViolations = findProtectedViolations(postVerifyFiles, session.extraProtects ?? []);
     if (postViolations.length > 0) {
       const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
       session.blocked.push({
         at: new Date().toISOString(),
         target: target || postVerifyFiles.join(', '),
@@ -1318,9 +1471,62 @@ function cmdCommitCut(flags) {
       fail(`Protected paths modified during verify (${postViolations.join(', ')}). Reverted.`, 2);
     }
 
-    git(['add', '-A'], repoRoot);
-    const summaryTarget = target || postVerifyFiles[0];
-    const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.durationMs}ms)`;
+    // Never silently commit new/untracked files generated by the verify command itself.
+    const preSet = new Set(preVerifyFiles.map(normalizeRelPath));
+    const verifyGenerated = postVerifyFiles.filter((f) => !preSet.has(normalizeRelPath(f)));
+    if (verifyGenerated.length > 0) {
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
+      session.reverted.push({
+        at: new Date().toISOString(),
+        target: target || preVerifyFiles.join(', '),
+        reason,
+        files: preVerifyFiles,
+        exitCode: 3,
+        backupDir: backup.backupDir,
+        errorSnippet: `Verification generated untracked/extra file(s): ${verifyGenerated.join(', ')}`
+      });
+      saveSession(repoRoot, session);
+      console.log(
+        JSON.stringify(
+          {
+            status: 'reverted',
+            revertedTo: session.lastSha,
+            exitCode: 3,
+            verifyGeneratedFiles: verifyGenerated,
+            backupDir: backup.backupDir,
+            backedUpUntracked: backup.backedUp,
+            backupFailed: backup.failedBackups,
+            message:
+              'Verification dirtied the working tree with new file(s). Add them to .gitignore or --clean instead of committing them.'
+          },
+          null,
+          2
+        )
+      );
+      process.exit(3);
+    }
+
+    // Explicit file-only staging (never blind `git add -A`) + pre-commit staged-diff verification.
+    git(['add', '--', ...preVerifyFiles], repoRoot);
+    const stagedFiles = git(['diff', '--cached', '--name-only'], repoRoot)
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (stagedFiles.length === 0) {
+      fail('No staged changes remained after explicit staging.');
+    }
+    const unexpectedStaged = stagedFiles.filter((f) => !preSet.has(normalizeRelPath(f)));
+    const stagedViolations = findProtectedViolations(stagedFiles, session.extraProtects ?? []);
+    if (unexpectedStaged.length > 0 || stagedViolations.length > 0) {
+      git(['reset', 'HEAD', '--'], repoRoot);
+      fail(
+        `Refusing to commit unexpected or protected staged file(s): ${[...unexpectedStaged, ...stagedViolations].join(', ')}.`
+      );
+    }
+
+    const summaryTarget = target || stagedFiles[0];
+    const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.mode}, ${verify.durationMs}ms)`;
     git(['commit', '-m', commitMsg], repoRoot);
 
     const newSha = git(['rev-parse', 'HEAD'], repoRoot);
@@ -1331,8 +1537,9 @@ function cmdCommitCut(flags) {
       sha: newSha,
       target: summaryTarget,
       reason,
-      files: postVerifyFiles,
+      files: stagedFiles,
       loc: numstat,
+      verifyMode: verify.mode,
       verifyDurationMs: verify.durationMs
     });
     saveSession(repoRoot, session);
@@ -1343,8 +1550,10 @@ function cmdCommitCut(flags) {
           status: 'committed',
           sha: newSha,
           target: summaryTarget,
-          files: postVerifyFiles,
+          stagedFiles,
+          files: stagedFiles,
           loc: numstat,
+          verifyMode: verify.mode,
           verifyDurationMs: verify.durationMs
         },
         null,
@@ -1510,10 +1719,16 @@ function cmdAbort() {
     const currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
     const baseTarget = session.baseDetached ? session.baseSha : session.baseBranch;
     const warnings = [];
-    let backup = { backupDir: null, backedUp: [] };
+    let backup = { backupDir: null, backedUp: [], failedBackups: [] };
 
     if (currentBranch === session.cutBranch) {
       backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
+      if (backup.failedBackups.length > 0) {
+        fail(
+          `Abort halted before switching branches because backup failed for: ${backup.failedBackups.map((f) => f.file).join(', ')}. Original untracked files were preserved intact.`
+        );
+      }
       git(['checkout', baseTarget], repoRoot);
     } else {
       warnings.push(
