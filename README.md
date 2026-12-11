@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="./assets/logo.png">
-    <img alt="provedead logo" src="./assets/logo.png" width="136">
+    <img alt="provedead logo" src="./assets/logo.png" width="96">
   </picture>
 </p>
 
@@ -15,10 +15,25 @@
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <img alt="version" src="https://img.shields.io/badge/version-0.4.1-0f172a">
-  <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981">
-  <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981">
-  <img alt="license" src="https://img.shields.io/badge/license-MIT-334155">
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.4.1-0f172a?style=flat-square"></a>
+  <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
+  <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
+</p>
+
+<p align="center">
+  <sub>
+    <a href="#install--use-zero-flags-needed">Install</a> &nbsp;&middot;&nbsp;
+    <a href="#how-it-works">How It Works</a> &nbsp;&middot;&nbsp;
+    <a href="#without-vs-with-provedead">Benchmark</a> &nbsp;&middot;&nbsp;
+    <a href="#local-0v-audit-bench-provedead-board">0V Audit Bench</a> &nbsp;&middot;&nbsp;
+    <a href="#team-ci-reusable-github-action">Team CI</a> &nbsp;&middot;&nbsp;
+    <a href="#whats-mechanically-locked--hardened">Safety</a>
+  </sub>
+</p>
+
+<p align="center">
+  <img alt="provedead — Prove code is dead before you cut it" src="./assets/hero-banner.png" width="100%">
 </p>
 
 ---
@@ -31,7 +46,7 @@ npx skills add zero8-root/provedead
 
 > **Update / Uninstall:** Run `npx skills update` (or re-run `npx skills add zero8-root/provedead`) to pull new releases; remove anytime with `npx skills remove provedead provedead-scan provedead-diff`. `provedead` never auto-updates or phones home in the background.
 
-Then just invoke a skill inside your repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
+Invoke a skill inside any git repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
 
 | Skill | What It Does | Claude Code / Antigravity / Cursor | OpenAI Codex |
 | :--- | :--- | :---: | :---: |
@@ -39,7 +54,40 @@ Then just invoke a skill inside your repo—**no flags required** (`provedead` a
 | **`provedead-scan`** | Strictly read-only audit & trap pre-screen (zero file/git edits) | `/provedead-scan` | `$provedead-scan` |
 | **`provedead-diff`** | PR / branch-scoped cleanup on changed files only (daily driver) | `/provedead-diff` | `$provedead-diff` |
 
-> Each agent binds `name` in `SKILL.md` to its native prefix (`/` or `$`) automatically, or triggers from natural prompts like *"clean up dead code with provedead"*. See [INSTALL.md](./INSTALL.md) for manual setup and standalone CLI usage.
+> Each agent binds `name` in `SKILL.md` to its native prefix (`/` or `$`) automatically, or triggers from natural prompts like *"clean up dead code with provedead"*. See [INSTALL.md](./INSTALL.md) for sandboxed-agent tips, manual setup, and standalone CLI usage.
+
+---
+
+## How It Works
+
+Named after the electrical safety procedure **proving dead**—verifying a circuit carries zero voltage before cutting a wire.
+
+<p align="center">
+  <img alt="provedead 4-stage 0V Lockout Loop: scan, init, commit-cut with atomic commit or backup rollback, and receipt" src="./assets/workflow-diagram.png" width="100%">
+</p>
+
+---
+
+## Without vs. With `provedead`
+
+Measured on our neutral 22-file TypeScript/ESM fixture ([benchmarks/README.md](./benchmarks/README.md)):
+
+<p align="center">
+  <img alt="Benchmark comparison: knip --fix vs Stock AI Agent vs provedead Harness" src="./assets/comparison-visual.png" width="100%">
+</p>
+
+> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. The `provedead` card is an **`n=1` end-to-end workflow verification** using local `knip`/`eslint` + agent triage (not a statistical comparison against stock `n=10`, and not from the built-in fallback scanner alone). `provedead` exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local audit history (`board`).
+
+<details>
+<summary><strong>View full benchmark breakdown table</strong></summary>
+
+| Approach | Runtime Checks (11 Hidden/Unit) | Dead-Code Recall | Git Safety | Rollback |
+| :--- | :--- | :---: | :--- | :--- |
+| **`knip --fix` + `eslint --fix`** *(fair `knip.json`)* | **FAILED** — broke unit tests + 4 hidden runtime traps (`tsc` still passed) | 33% | Dirty on `main` (13 files) | Manual |
+| **Stock AI Agent** *(`flash`, no skill, `n=10`)* | Passed 10/10 runs | 100% | **Dirty on `main` (`0` commits in 10/10 runs)** | Manual |
+| **`provedead`** *(`flash` + `SKILL.md` + `provedead.mjs` + local `knip`/`eslint`, `n=1` E2E)* | **Passed (`11/11`)** | **100%** | **Isolated branch + 7 atomic commits + locked test/config paths** | **2-line `Undo all`** |
+
+</details>
 
 ---
 
@@ -54,33 +102,6 @@ Every completed session (`receipt --close`) logs a 1-line record locally to `~/.
 <p align="center">
   <sub>100% real output rendered from our verified E2E run on <code>benchmarks/fixture</code> (no fake demo data — inspect locally with <code>npm run board:sample</code>).</sub>
 </p>
-
----
-
-## Without vs. With `provedead`
-
-Measured on our neutral 22-file TypeScript fixture ([benchmarks/README.md](./benchmarks/README.md)):
-
-| Approach | Runtime Checks (11 Hidden/Unit) | Dead-Code Recall | Git Safety | Rollback |
-| :--- | :--- | :---: | :--- | :--- |
-| **`knip --fix` + `eslint --fix`** *(fair `knip.json`)* | **FAILED** — broke unit tests + 4 hidden runtime traps (`tsc` still passed) | 33% | Dirty on `main` | Manual |
-| **Stock AI Agent** *(`flash`, no skill, `n=10`)* | Passed 10/10 runs | 100% | **Dirty on `main` (`0` commits in 10/10 runs)** | Manual |
-| **`provedead`** *(`flash` + `SKILL.md` + `provedead.mjs` + local `knip`/`eslint`, `n=1` E2E)* | **Passed (`11/11`)** | **100%** | **Isolated branch + 7 atomic commits + locked test/config paths** | **2-line `Undo all`** |
-
-> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. The `provedead` row is an **`n=1` end-to-end workflow verification** using local `knip`/`eslint` + agent triage (not a statistical comparison against stock `n=10`, and not from the built-in fallback scanner alone). `provedead` exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local history tracking (`board`).
-
----
-
-## How It Works
-
-```text
-1. scan         Run local analyzers (or built-in zero-dep JS/TS fallback across git ls-files) → separate [DEAD?] from [TRAP?]
-2. init         Auto-detect PM/verify/clean → repo lock → clean-tree gate → isolated branch → baseline check (tail-trimmed logs)
-3. commit-cut   1 cut → protected-path lock → symlink-safe clean → verify (shell:false when safe) → explicit stage & commit or backup rollback
-4. receipt      Real git stats + skipped false positives + cross-shell 2-line undo + log to local board
-```
-
-Named after the electrical safety procedure **proving dead**—verifying a circuit carries zero voltage before cutting a wire.
 
 ---
 
@@ -166,10 +187,12 @@ Works across **JS/TS** (`knip`, `eslint`, or built-in zero-dep fallback scanner 
 
 Any cut touching these paths is **blocked and reverted automatically** (exit code `2`):
 
-- **Tests & snapshots:** `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*.snap`, `test_*.py`, `*_test.py`, `*_test.go`, `conftest.py`
-- **Manifests & lockfiles:** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`, `pyproject.toml`, `go.mod`, `Cargo.toml`
-- **Build, lint & framework configs:** `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs
-- **CI, infra, secrets & migrations:** `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/`
+| Category | Locked Patterns |
+| :--- | :--- |
+| **Tests & snapshots** | `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*.snap`, `test_*.py`, `*_test.py`, `*_test.go`, `conftest.py` |
+| **Manifests & lockfiles** | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`, `pyproject.toml`, `go.mod`, `Cargo.toml` |
+| **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs |
+| **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/` |
 
 **Runtime safety hardening (`v0.4.1`):**
 
