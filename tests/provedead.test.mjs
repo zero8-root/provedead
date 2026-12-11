@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.4.1');
+    assert.equal(ver.stdout, 'provedead 0.4.2');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -881,5 +881,56 @@ test('timeout terminates entire grandchild process tree so spawned background pr
   } finally {
     safeRm(dir);
     safeRm(sentinelDir);
+  }
+});
+
+test('handles non-ASCII (UTF-8 Thai/accented) and space-containing filenames cleanly across scan, commit-cut, and rollback', () => {
+  const { dir } = makeTempRepo();
+  try {
+    // Force Git's default quotepath=true so this test catches octal-escaped UTF-8 path regressions!
+    git(['config', 'core.quotepath', 'true'], dir);
+
+    writeFileSync(join(dir, 'src/ทดสอบ-dead.mjs'), 'export const deadThai = () => 0;\n');
+    writeFileSync(join(dir, 'src/café helper.mjs'), 'export const deadCafe = () => 1;\n');
+    writeFileSync(join(dir, 'src/live-résumé.mjs'), 'export const ok = () => true;\n');
+    writeFileSync(
+      join(dir, 'tests/app.test.mjs'),
+      "import assert from 'node:assert/strict';\nimport { add } from '../src/live.mjs';\nimport { ok } from '../src/live-résumé.mjs';\nassert.equal(add(2, 3), 5);\nassert.equal(ok(), true);\n"
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add non-ascii files'], dir);
+
+    // 1. Scan must decode non-ASCII filenames cleanly
+    const scan = runProvedead(['scan', '--json'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const scanJson = JSON.parse(scan.stdout);
+    const deadFiles = scanJson.fileCandidates.map((c) => c.file);
+    assert.ok(deadFiles.includes('src/ทดสอบ-dead.mjs'), `Expected Thai dead file in scan: ${deadFiles.join(', ')}`);
+    assert.ok(deadFiles.includes('src/café helper.mjs'), `Expected accented+space dead file in scan: ${deadFiles.join(', ')}`);
+
+    // 2. Init & commit-cut deleting non-ASCII + space-containing files must succeed with clean tree
+    const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.equal(init.status, 0, init.stderr);
+
+    rmSync(join(dir, 'src/ทดสอบ-dead.mjs'));
+    rmSync(join(dir, 'src/café helper.mjs'));
+    const cut = runProvedead(['commit-cut', '--reason', 'remove non-ASCII dead files'], dir);
+    assert.equal(cut.status, 0, cut.stderr);
+    const cutJson = JSON.parse(cut.stdout);
+    assert.deepEqual(cutJson.stagedFiles.sort(), ['src/café helper.mjs', 'src/ทดสอบ-dead.mjs'].sort());
+    assert.equal(git(['status', '--porcelain'], dir), '');
+
+    // 3. Rollback with non-ASCII tracked edit + non-ASCII untracked file must revert & back up cleanly
+    writeFileSync(join(dir, 'src/live-résumé.mjs'), 'export const ok = () => false;\n');
+    writeFileSync(join(dir, 'src/บันทึก-ค้างไว้.txt'), 'keep thai notes\n');
+    const rev = runProvedead(['commit-cut', '--reason', 'bad non-ascii edit'], dir);
+    assert.equal(rev.status, 3);
+    const revJson = JSON.parse(rev.stdout);
+    assert.deepEqual(revJson.backedUpUntracked, ['src/บันทึก-ค้างไว้.txt']);
+    assert.equal(readFileSync(join(revJson.backupDir, 'src/บันทึก-ค้างไว้.txt'), 'utf8'), 'keep thai notes\n');
+    assert.match(readFileSync(join(dir, 'src/live-résumé.mjs'), 'utf8'), /return|true/);
+    assert.equal(git(['status', '--porcelain'], dir), '');
+  } finally {
+    safeRm(dir);
   }
 });

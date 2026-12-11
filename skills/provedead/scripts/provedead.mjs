@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.4.1 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.4.2 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -25,7 +25,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -119,12 +119,16 @@ function fail(message, code = 1) {
   process.exit(code);
 }
 
-function git(args, cwd) {
-  return execFileSync('git', args, {
+function gitRaw(args, cwd) {
+  return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
-  }).trim();
+  });
+}
+
+function git(args, cwd) {
+  return gitRaw(args, cwd).trim();
 }
 
 function gitOk(args, cwd) {
@@ -518,32 +522,29 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
   });
 }
 
-function unquoteGitPath(p) {
-  const trimmed = p.trim();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-  }
-  return trimmed;
-}
-
 function getWorkingTreeEntries(repoRoot) {
-  const porcelain = execFileSync('git', ['status', '--porcelain=v1', '-uall'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe']
-  }).replace(/(\r?\n)+$/, '');
-  if (!porcelain) return { all: [], untracked: [], tracked: [] };
+  // Use -z (NUL-delimited, unquoted raw UTF-8) + core.quotepath=false so non-ASCII,
+  // spaces, and special characters in filenames are never octal-escaped or mangled.
+  const raw = gitRaw(['status', '--porcelain=v1', '-uall', '-z'], repoRoot);
+  if (!raw) return { all: [], untracked: [], tracked: [] };
+  const tokens = raw.split('\0');
   const all = new Set();
   const untracked = new Set();
   const tracked = new Set();
 
-  for (const line of porcelain.split(/\r?\n/)) {
-    if (line.length < 4) continue;
-    const statusCode = line.slice(0, 2);
-    const rawPath = line.slice(3).trim();
-    const paths = rawPath.includes(' -> ')
-      ? rawPath.split(' -> ').map(unquoteGitPath)
-      : [unquoteGitPath(rawPath)];
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (entry.length < 4) continue;
+    const statusCode = entry.slice(0, 2);
+    const pathA = entry.slice(3);
+    const paths = [pathA];
+    if (
+      (statusCode[0] === 'R' || statusCode[0] === 'C' || statusCode[1] === 'R' || statusCode[1] === 'C') &&
+      i + 1 < tokens.length
+    ) {
+      const pathB = tokens[++i];
+      if (pathB) paths.push(pathB);
+    }
     for (const p of paths) {
       all.add(p);
       if (statusCode === '??') untracked.add(p);
@@ -921,11 +922,11 @@ const TEST_OR_CONFIG_FILE_RE =
 
 function listTrackedFilesInDir(scanRoot) {
   try {
-    const out = git(['ls-files'], scanRoot);
+    const out = gitRaw(['ls-files', '-z'], scanRoot);
     if (!out) return [];
     return out
-      .split(/\r?\n/)
-      .map((s) => s.trim().replace(/\\/g, '/'))
+      .split('\0')
+      .map((s) => s.replace(/\\/g, '/'))
       .filter((rel) => rel && !SKIP_SCAN_DIR_RE.test(rel) && existsSync(resolve(scanRoot, rel)));
   } catch {
     return collectTextFiles(scanRoot, [...JS_TS_EXTS, '.json', '.yaml', '.yml', '.md', '.sh', '.py', '.go', '.rs']).map(
@@ -2050,10 +2051,18 @@ async function cmdCommitCut(flags) {
     }
 
     // Explicit file-only staging (never blind `git add -A`) + pre-commit staged-diff verification.
-    git(['add', '--', ...preVerifyFiles], repoRoot);
-    const stagedFiles = git(['diff', '--cached', '--name-only'], repoRoot)
-      .split(/\r?\n/)
-      .map((s) => s.trim())
+    try {
+      git(['add', '--', ...preVerifyFiles], repoRoot);
+    } catch (err) {
+      try {
+        git(['reset', 'HEAD', '--'], repoRoot);
+      } catch {
+        // ignore
+      }
+      fail(`Failed to stage verified cut file(s): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const stagedFiles = gitRaw(['diff', '--cached', '--name-only', '-z'], repoRoot)
+      .split('\0')
       .filter(Boolean);
     if (stagedFiles.length === 0) {
       fail('No staged changes remained after explicit staging.');
