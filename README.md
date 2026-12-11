@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
   <a href="https://github.com/marketplace/actions/provedead-read-only-scan"><img alt="GitHub Marketplace" src="https://img.shields.io/badge/GitHub%20Marketplace-Action-10b981?style=flat-square&logo=githubactions&logoColor=white"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.4-0f172a?style=flat-square"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.5-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -28,7 +28,7 @@
     <a href="#modes--commands">Commands</a> &nbsp;&middot;&nbsp;
     <a href="#how-it-works">How It Works</a> &nbsp;&middot;&nbsp;
     <a href="#without-vs-with-provedead">Benchmark</a> &nbsp;&middot;&nbsp;
-    <a href="#real-world-field-test-louislamuptime-kuma">Field Test</a> &nbsp;&middot;&nbsp;
+    <a href="#real-world-field-tests">Field Tests</a> &nbsp;&middot;&nbsp;
     <a href="#local-0v-audit-bench-provedead-board">0V Audit Bench</a> &nbsp;&middot;&nbsp;
     <a href="#team-ci-github-actions-marketplace">GitHub Action</a> &nbsp;&middot;&nbsp;
     <a href="#whats-mechanically-locked--hardened">Safety</a> &nbsp;&middot;&nbsp;
@@ -122,15 +122,23 @@ Measured on our neutral 22-file TypeScript/ESM fixture ([benchmarks/README.md](.
 
 ---
 
-## Real-World Field Test (`louislam/uptime-kuma`)
+## Real-World Field Tests
 
-To stress-test `provedead` outside our own fixture, we ran the zero-dependency read-only fallback scanner (`node provedead.mjs scan --no-cache`, **no `node_modules`, no `knip`, no `eslint`**) on **[louislam/uptime-kuma](https://github.com/louislam/uptime-kuma)** (`345293f`, 967 tracked files). The first run (`v0.5.2`) exposed 3 real bugs in our own fallback scanner—we fixed all 3 in `v0.5.3`, added regression tests, and re-verified every remaining finding with `git grep` ([full reproducible report](./benchmarks/field-test-uptime-kuma.md)):
+To stress-test `provedead` outside our own fixture, we ran the zero-dependency read-only fallback scanner (`node provedead.mjs scan --no-cache`, **no `node_modules`, no `knip`, no `eslint`**) across two large, mature open-source repos totaling **3,171 tracked files**—fixing every blind spot it exposed and verifying every remaining finding with `git grep`:
+
+### 1. `louislam/uptime-kuma` *(Node.js / Express / Vue · 967 files · [full report](./benchmarks/field-test-uptime-kuma.md))*
 
 <p align="center">
   <img alt="Real-World Field Test on louislam/uptime-kuma (345293f, 967 files): v0.5.2 vs v0.5.3 -75% noise, 31/31 verified zero-ref exports, 1/1 unused import, 0 false HIGH auto-cuts" src="./assets/field-test-uptime-kuma.png" width="100%">
 </p>
 
-> **Honest scope:** This was a read-only `FALLBACK` scan (`0` files modified, `0` PRs opened, Playwright/test suite not executed). Zero static references (`MEDIUM · NEEDS_REVIEW`) does not mean "must delete"—helpers like `CONSOLE_STYLE_*` or `__getPrivateFunction` may be kept intentionally, which is why `provedead` flags them for human review instead of auto-cutting.
+### 2. `umami-software/umami` *(Next.js App Router / TypeScript / pnpm · 2,204 files · [full report](./benchmarks/field-test-umami.md))*
+
+<p align="center">
+  <img alt="Real-World Field Test on umami-software/umami (71b7be5, 2,204 files): 17/17 real orphan TSX files, 3/3 unused imports, 33/33 zero-ref exports, 3/3 Next.js traps locked LOW, 0 false HIGH" src="./assets/field-test-umami.png" width="100%">
+</p>
+
+> **Honest scope:** Both runs were strictly read-only `FALLBACK` scans (`0` files modified, `0` PRs opened, project test/Playwright suites not executed). Zero static references (`MEDIUM · NEEDS_REVIEW`) does not mean "must delete"—helpers like `CONSOLE_STYLE_*`, `__getPrivateFunction`, or unused Prisma helpers may be kept intentionally, which is why `provedead` flags them for human review instead of auto-cutting.
 
 ---
 
@@ -215,7 +223,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.5.4
+      - uses: zero8-root/provedead@v0.5.5
         with:
           post-pr-comment: 'true' # automatically skipped (non-fatal) on read-only fork/Dependabot PRs
           upload-artifact: 'true'
@@ -259,7 +267,7 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `*_migrations/`, `alembic/` |
 
-**Runtime safety & verification layer (`v0.5.4`):**
+**Runtime safety & verification layer (`v0.5.5`):**
 
 - **Deterministic Confidence Engine + Runtime-Dispatch Path Guardrail (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN`, attaches module import impact (`imports`/`importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json`. Files inside runtime/registry convention directories (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `tasks/`, `listeners/`, `routes/`, `controllers/`, `workers/`) are automatically capped at `MEDIUM` (`NEEDS_REVIEW`) so `--mode auto` can never auto-delete DB- or registry-loaded code.
 - **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH`. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`).
@@ -334,7 +342,7 @@ Never. `provedead` has `0` external dependencies, makes zero network requests, s
 npm test
 ```
 
-Runs 40 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: lexer-aware comment stripping (`"/*"` inside string/template/regex literals), dotfile JS config & `*_migrations/` exclusion + mechanical lock, `boardUrl` (`file:///`) generation, runtime-dispatch path guardrail (`plugins/`/`webhooks/` capped at `MEDIUM` & blocked in `auto`), plugin/marketplace/Gemini-extension & GitHub Action metadata validation, deterministic confidence classification (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`) + module import impact, git-keyed scan cache + auto-invalidation, multi-level modes (`assisted`/`auto`) + mechanical `LOW`/`UNKNOWN` block, post-rollback `rollbackVerified` check, multi-step `verifySteps` pipelines with before/after receipt gates, zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling, staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, Tarjan SCC dead-cycle detection, symlink escape protection, verified untracked-file backup & failure preservation, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
+Runs 41 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: Next.js App/Pages Router reserved-export locking (`generateMetadata`, `register`, `GET`, `revalidate` → `LOW · KEEP_TRAP`), SHA-pinned GitHub Actions & fork-safe PR comment guards, lexer-aware comment stripping (`"/*"` inside string/template/regex literals), dotfile JS config & `*_migrations/` exclusion + mechanical lock, `boardUrl` (`file:///`) generation, runtime-dispatch path guardrail (`plugins/`/`webhooks/` capped at `MEDIUM` & blocked in `auto`), plugin/marketplace/Gemini-extension & GitHub Action metadata validation, deterministic confidence classification (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`) + module import impact, git-keyed scan cache + auto-invalidation, multi-level modes (`assisted`/`auto`) + mechanical `LOW`/`UNKNOWN` block, post-rollback `rollbackVerified` check, multi-step `verifySteps` pipelines with before/after receipt gates, zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling, staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, Tarjan SCC dead-cycle detection, symlink escape protection, verified untracked-file backup & failure preservation, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 
