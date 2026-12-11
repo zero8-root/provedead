@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.4.2 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.4.3 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -25,7 +25,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -160,20 +160,97 @@ function getHistoryPath() {
   return resolve(homedir(), '.provedead', 'history.jsonl');
 }
 
+const activeRuntime = {
+  childPid: null,
+  rollback: null,
+  releaseLock: null,
+  cleaningUp: false
+};
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function handleTerminationSignal(signal) {
+  if (activeRuntime.cleaningUp) return;
+  activeRuntime.cleaningUp = true;
+  console.error(`[provedead] Received ${signal}. Terminating active verify process tree and cleaning up...`);
+  if (activeRuntime.childPid) {
+    killProcessTree(activeRuntime.childPid);
+    activeRuntime.childPid = null;
+  }
+  if (typeof activeRuntime.rollback === 'function') {
+    try {
+      activeRuntime.rollback();
+    } catch (err) {
+      console.error(`[provedead] Rollback cleanup warning: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    activeRuntime.rollback = null;
+  }
+  if (typeof activeRuntime.releaseLock === 'function') {
+    activeRuntime.releaseLock();
+    activeRuntime.releaseLock = null;
+  }
+  process.exit(signal === 'SIGINT' ? 130 : 143);
+}
+
+process.on('SIGINT', () => handleTerminationSignal('SIGINT'));
+process.on('SIGTERM', () => handleTerminationSignal('SIGTERM'));
+
+function assertGitCommitIdentity(repoRoot) {
+  try {
+    git(['var', 'GIT_AUTHOR_IDENT'], repoRoot);
+    git(['var', 'GIT_COMMITTER_IDENT'], repoRoot);
+  } catch (err) {
+    const detail = (err && err.stderr ? String(err.stderr).trim() : '') || (err instanceof Error ? err.message : String(err));
+    fail(
+      `Git commit identity is not configured (missing user.name or user.email). Set \`git config user.name "..."\` and \`git config user.email "..."\` before running provedead.${detail ? `\n${detail}` : ''}`
+    );
+  }
+}
+
+function tryAcquireLockFd(lockPath) {
+  const fd = openSync(lockPath, 'wx');
+  writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  return fd;
+}
+
 async function withRepoLock(repoRoot, fn) {
   const lockPath = getGitPath(repoRoot, 'provedead.lock');
   mkdirSync(dirname(lockPath), { recursive: true });
   let fd;
   try {
-    fd = openSync(lockPath, 'wx');
-    writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    fd = tryAcquireLockFd(lockPath);
   } catch (err) {
     if (err && err.code === 'EEXIST') {
-      fail(
-        `Another provedead process holds the lock (${lockPath}). Wait for it to finish or remove the stale lock file.`
-      );
+      // Check whether the lock belongs to a dead PID (e.g. SIGKILL/power loss) and recover cleanly.
+      let recovered = false;
+      try {
+        const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
+        const heldPid = Number(existing?.pid);
+        if (Number.isInteger(heldPid) && heldPid > 0 && !isProcessAlive(heldPid)) {
+          console.error(`[provedead] Removing stale lock from dead process (pid ${heldPid}).`);
+          unlinkSync(lockPath);
+          fd = tryAcquireLockFd(lockPath);
+          recovered = true;
+        }
+      } catch {
+        // Lock unreadable or raced with another writer — fall through to refusal
+      }
+      if (!recovered) {
+        fail(
+          `Another provedead process holds the lock (${lockPath}). Wait for it to finish or remove the stale lock file.`
+        );
+      }
+    } else {
+      throw err;
     }
-    throw err;
   }
   let released = false;
   const releaseLock = () => {
@@ -190,11 +267,13 @@ async function withRepoLock(repoRoot, fn) {
       // ignore
     }
   };
+  activeRuntime.releaseLock = releaseLock;
   process.once('exit', releaseLock);
   try {
     return await fn();
   } finally {
     process.removeListener('exit', releaseLock);
+    activeRuntime.releaseLock = null;
     releaseLock();
   }
 }
@@ -472,6 +551,8 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
         ? spawn(plan.bin, plan.args, opts)
         : spawn(plan.command, opts);
 
+    activeRuntime.childPid = child.pid ?? null;
+
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -491,6 +572,9 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (activeRuntime.childPid === child.pid) {
+        activeRuntime.childPid = null;
+      }
       resolvePromise({
         ok: !timedOut && !spawnErr && code === 0,
         timedOut,
@@ -1778,6 +1862,8 @@ async function cmdInit(flags) {
       );
     }
 
+    assertGitCommitIdentity(repoRoot);
+
     const cleanDirs = validateCleanDirs(repoRoot, settings.cleanRaw);
     const extraProtects = settings.protect;
 
@@ -1791,14 +1877,21 @@ async function cmdInit(flags) {
 
     git(['checkout', '-b', cutBranch], repoRoot);
 
-    cleanBuildDirs(repoRoot, cleanDirs);
-    const baseline = await runVerifyCommand(verifySpec, repoRoot, settings.timeoutSec);
-    if (!baseline.ok) {
+    const cleanupInitBranch = () => {
       const backup = safeRevertTo(repoRoot, baseSha);
       if (backup.failedBackups.length === 0) {
         git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
         git(['branch', '-D', cutBranch], repoRoot);
       }
+    };
+
+    activeRuntime.rollback = cleanupInitBranch;
+    cleanBuildDirs(repoRoot, cleanDirs);
+    const baseline = await runVerifyCommand(verifySpec, repoRoot, settings.timeoutSec);
+    activeRuntime.rollback = null;
+
+    if (!baseline.ok) {
+      cleanupInitBranch();
       const baselineOutput = tailLines([baseline.stdout, baseline.stderr].filter(Boolean).join('\n'), 40);
       fail(
         `Baseline verification ${baseline.timedOut ? 'timed out' : 'failed'} (exit ${baseline.status}). Refusing to cut an already-broken repository.\n${baselineOutput}`
@@ -1807,11 +1900,7 @@ async function cmdInit(flags) {
 
     const postBaselineDirty = getWorkingTreeFiles(repoRoot);
     if (postBaselineDirty.length > 0) {
-      const backup = safeRevertTo(repoRoot, baseSha);
-      if (backup.failedBackups.length === 0) {
-        git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
-        git(['branch', '-D', cutBranch], repoRoot);
-      }
+      cleanupInitBranch();
       fail(
         `Baseline verification dirtied the working tree (${postBaselineDirty.join(', ')}). Fix build/gitignore before cutting.`
       );
@@ -1960,9 +2049,14 @@ async function cmdCommitCut(flags) {
       process.exit(2);
     }
 
+    activeRuntime.rollback = () => {
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
+    };
     cleanBuildDirs(repoRoot, session.cleanDirs ?? []);
     const verifySpec = session.verifySpec ?? session.verifyCmd;
     const verify = await runVerifyCommand(verifySpec, repoRoot, session.timeoutSec ?? DEFAULT_TIMEOUT_SEC);
+    activeRuntime.rollback = null;
     if (!verify.ok) {
       const backup = safeRevertTo(repoRoot, session.lastSha);
       warnIfBackupFailed(backup);
@@ -2051,17 +2145,40 @@ async function cmdCommitCut(flags) {
     }
 
     // Explicit file-only staging (never blind `git add -A`) + pre-commit staged-diff verification.
+    // Paths already removed from both disk and git index (via `git rm` / `git mv`) are already staged;
+    // only invoke `git add --` for files present on disk or still tracked in the index.
     try {
-      git(['add', '--', ...preVerifyFiles], repoRoot);
+      const toStage = [];
+      for (const p of preVerifyFiles) {
+        let onDisk = false;
+        try {
+          lstatSync(resolve(repoRoot, p));
+          onDisk = true;
+        } catch {
+          onDisk = false;
+        }
+        if (onDisk) {
+          toStage.push(p);
+        } else {
+          const inIndex = gitRaw(['ls-files', '-z', '--', p], repoRoot).split('\0').filter(Boolean);
+          if (inIndex.length > 0) {
+            toStage.push(p);
+          }
+        }
+      }
+      if (toStage.length > 0) {
+        git(['add', '--', ...toStage], repoRoot);
+      }
     } catch (err) {
       try {
         git(['reset', 'HEAD', '--'], repoRoot);
       } catch {
         // ignore
       }
-      fail(`Failed to stage verified cut file(s): ${err instanceof Error ? err.message : String(err)}`);
+      const detail = (err && err.stderr ? String(err.stderr).trim() : '') || (err instanceof Error ? err.message : String(err));
+      fail(`Failed to stage verified cut file(s): ${detail}`);
     }
-    const stagedFiles = gitRaw(['diff', '--cached', '--name-only', '-z'], repoRoot)
+    const stagedFiles = gitRaw(['diff', '--cached', '--name-only', '--no-renames', '-z'], repoRoot)
       .split('\0')
       .filter(Boolean);
     if (stagedFiles.length === 0) {
@@ -2078,7 +2195,24 @@ async function cmdCommitCut(flags) {
 
     const summaryTarget = target || stagedFiles[0];
     const commitMsg = `provedead: cut ${summaryTarget}\n\nProvedead-Reason: ${reason}\nProvedead-Verify: ${session.verifyCmd} (PASS, ${verify.mode}, ${verify.durationMs}ms)`;
-    git(['commit', '-m', commitMsg], repoRoot);
+    try {
+      git(['commit', '-m', commitMsg], repoRoot);
+    } catch (err) {
+      try {
+        git(['reset', 'HEAD', '--'], repoRoot);
+      } catch {
+        // ignore
+      }
+      const detail = tailLines(
+        [(err && err.stderr ? String(err.stderr) : ''), (err && err.stdout ? String(err.stdout) : '')]
+          .filter(Boolean)
+          .join('\n'),
+        15
+      );
+      fail(
+        `git commit failed (staged changes were reset to keep the index clean). Fix git identity/hooks and re-run \`commit-cut\`, or run \`provedead.mjs abort\` to discard.${detail ? `\n${detail}` : ''}`
+      );
+    }
 
     const newSha = git(['rev-parse', 'HEAD'], repoRoot);
     const numstat = getNumstat(repoRoot, session.lastSha, newSha);

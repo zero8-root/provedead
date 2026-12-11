@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.4.2-0f172a?style=flat-square"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.4.3-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -172,7 +172,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.4.2
+      - uses: zero8-root/provedead@v0.4.3
         with:
           post-pr-comment: 'true'
           upload-artifact: 'true'
@@ -194,13 +194,13 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/` |
 
-**Runtime safety hardening (`v0.4.2`):**
+**Runtime safety hardening (`v0.4.3`):**
 
 - **Zero-dep fallback & repo-wide discovery:** `provedead scan` works across any repo layout via `git ls-files -z` (no `src/` folder required, full UTF-8/non-ASCII & space-safe path handling via `-z` and `core.quotepath=false`). When local `knip`/`eslint` are absent on JS/TS repos, its built-in fallback scanner acts as a zero-dep heuristic starting point (orphan files, Tarjan SCC isolated mutual dead cycles `A ↔ B`, unused runtime exports, unused imports/local functions) and prints an explicit `FALLBACK` or `UNSCANNED` status—install local `knip`/`eslint` for full AST precision.
-- **Verified zero-loss backup rollback:** On failed verify or timeout, tracked files revert via `git reset --hard`, while untracked files are moved into `.git/provedead-backups/<timestamp>/` with backup integrity verification—if backup fails for any file, the original is **never deleted** and `git clean -fd` is skipped.
-- **Explicit git staging (no blind `git add -A`):** Stages only the verified pre-cut file list (`git add -- <files>`), verifies the staged diff before committing, supports optional `--files` scope locking, and rejects verify-generated untracked files instead of silently committing them.
+- **Verified zero-loss backup rollback:** On failed verify, timeout, or `SIGINT`/`SIGTERM`, tracked files revert via `git reset --hard`, while untracked files are moved into `.git/provedead-backups/<timestamp>/` with backup integrity verification—if backup fails for any file, the original is **never deleted** and `git clean -fd` is skipped.
+- **Explicit git staging (no blind `git add -A`):** Stages only the verified pre-cut file list (handling both unstaged `rm`/`mv` and already-staged `git rm`/`git mv`), verifies the staged diff before committing, supports optional `--files` scope locking, rejects verify-generated untracked files, checks git identity upfront in `init`, and unstages cleanly on commit/hook failure without dumping stack traces.
 - **Symlink-hardened `--clean`:** Walks every path segment with `lstatSync` + `realpathSync` (at `init` and again before each clean), rejecting any symlink component, outside-repo escape, or git-tracked directory.
-- **Direct execution (`shell: false`), process-tree timeout kill, tail logs & repo lock:** Runs array `verify` specs (e.g. `["node", "tests/app.test.mjs"]`) and simple single commands directly via `shell: false`, kills the **entire spawned process tree** on `--timeout <sec>` (`taskkill /T /F` on Windows, negative-PID process group kill on POSIX) so grandchild processes cannot linger, tail-truncates oversized failure logs (last 40 lines), and uses `.git/provedead.lock` to prevent concurrent corruption.
+- **Direct execution (`shell: false`), signal/timeout process-tree kill, tail logs & PID-checked repo lock:** Runs array `verify` specs (e.g. `["node", "tests/app.test.mjs"]`) and simple single commands directly via `shell: false`, kills the **entire spawned process tree** on `--timeout <sec>` or `SIGINT`/`SIGTERM` (`taskkill /T /F` on Windows, negative-PID process group kill on POSIX), tail-truncates oversized failure logs (last 40 lines), and uses `.git/provedead.lock` with dead-PID stale-lock auto-recovery.
 
 <details>
 <summary><strong>Optional: Advanced CLI flags &amp; <code>.provedead.json</code> config</strong></summary>
@@ -248,7 +248,7 @@ Or save repo defaults once in `.provedead.json` (`verify` accepts a string or di
 npm test
 ```
 
-Runs 27 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling (`-z` + `core.quotepath=false`), built-in zero-dep JS/TS fallback scanner (non-`src/` repos + Tarjan SCC dead-cycle detection), multi-language `scan` (JS/TS, Python, Go, Rust), honest `UNSCANNED` reporting, `.provedead.json` lock, symlink escape protection, verified untracked-file backup & failure preservation on rollback, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, tail-truncated failure logs, full process-tree grandchild termination on timeout, concurrent repo lock, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
+Runs 30 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling (`-z` + `core.quotepath=false`), staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, built-in zero-dep JS/TS fallback scanner (non-`src/` repos + Tarjan SCC dead-cycle detection), multi-language `scan` (JS/TS, Python, Go, Rust), honest `UNSCANNED` reporting, `.provedead.json` lock, symlink escape protection, verified untracked-file backup & failure preservation on rollback, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, tail-truncated failure logs, full process-tree grandchild termination on timeout, stale `dist/` cleanup, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 

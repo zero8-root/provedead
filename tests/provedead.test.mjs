@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.4.2');
+    assert.equal(ver.stdout, 'provedead 0.4.3');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -494,16 +494,23 @@ test('handles verification command timeout cleanly and reverts safely', () => {
   }
 });
 
-test('refuses concurrent provedead operation when lockfile is held', () => {
+test('refuses concurrent provedead operation when live lockfile is held, and recovers stale dead-PID lock', () => {
   const { dir } = makeTempRepo();
   try {
     const lockPath = join(dir, '.git', 'provedead.lock');
-    writeFileSync(lockPath, JSON.stringify({ pid: 99999 }));
-    const res = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
-    assert.notEqual(res.status, 0);
-    assert.match(res.stderr, /holds the lock/i);
+    // Live PID (current test runner) must block concurrent execution
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
+    const liveBlocked = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.notEqual(liveBlocked.status, 0);
+    assert.match(liveBlocked.stderr, /holds the lock/i);
+
+    // Dead PID stale lock must be automatically recovered
+    writeFileSync(lockPath, JSON.stringify({ pid: 999999 }));
+    const recovered = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.match(recovered.stderr, /Removing stale lock from dead process/i);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    safeRm(dir);
   }
 });
 
@@ -932,5 +939,146 @@ test('handles non-ASCII (UTF-8 Thai/accented) and space-containing filenames cle
     assert.equal(git(['status', '--porcelain'], dir), '');
   } finally {
     safeRm(dir);
+  }
+});
+
+test('commit-cut succeeds when deletion or rename was already staged via git rm / git mv (Issue #1)', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, 'src/dead-rename.mjs'), 'export const deadRename = () => 99;\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add extra dead file'], dir);
+
+    const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.equal(init.status, 0, init.stderr);
+
+    // Case A: staged deletion with `git rm`
+    git(['rm', 'src/dead.mjs'], dir);
+    const cutRm = runProvedead(['commit-cut', '--target', 'src/dead.mjs', '--reason', 'dead file removed via git rm'], dir);
+    assert.equal(cutRm.status, 0, cutRm.stderr);
+    assert.equal(existsSync(join(dir, 'src/dead.mjs')), false);
+    assert.equal(git(['status', '--porcelain'], dir), '');
+
+    // Case B: staged rename with `git mv`
+    git(['mv', 'src/dead-rename.mjs', 'src/dead-renamed.mjs'], dir);
+    const cutMv = runProvedead(['commit-cut', '--target', 'src/dead-rename.mjs', '--reason', 'staged rename via git mv'], dir);
+    assert.equal(cutMv.status, 0, cutMv.stderr);
+    assert.equal(existsSync(join(dir, 'src/dead-rename.mjs')), false);
+    assert.equal(existsSync(join(dir, 'src/dead-renamed.mjs')), true);
+    assert.equal(git(['status', '--porcelain'], dir), '');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('SIGINT/SIGTERM during verify kills process tree, reverts tree, and removes lock (Issue #2)', async () => {
+  const { dir } = makeTempRepo();
+  const sentinelDir = mkdtempSync(join(tmpdir(), 'provedead-sig-'));
+  const sentinelFile = join(sentinelDir, 'survived-after-sigterm.txt');
+  try {
+    if (process.platform === 'win32') {
+      // On Windows, SIGTERM terminates a process immediately without firing JS signal handlers;
+      // verify dead-PID stale lock recovery still protects subsequent runs cleanly.
+      const lockPath = join(dir, '.git', 'provedead.lock');
+      writeFileSync(lockPath, JSON.stringify({ pid: 999998 }));
+      const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir);
+      assert.equal(init.status, 0, init.stderr);
+      assert.equal(existsSync(lockPath), false);
+      return;
+    }
+
+    writeFileSync(
+      join(dir, 'tests/slow-sig.mjs'),
+      [
+        "import { existsSync } from 'node:fs';",
+        "import { spawn } from 'node:child_process';",
+        "if (!existsSync('src/trigger-sig.txt')) process.exit(0);",
+        `const sentinel = ${JSON.stringify(sentinelFile)};`,
+        "spawn(process.execPath, ['-e', 'import(\"node:fs\").then(fs => setTimeout(() => fs.writeFileSync(process.argv[1], \"ALIVE\"), 1800))', sentinel], { stdio: 'ignore' });",
+        "setTimeout(() => {}, 20_000);"
+      ].join('\n') + '\n'
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add slow signal script'], dir);
+
+    const init = runProvedead(['init', '--verify', 'node tests/slow-sig.mjs'], dir);
+    assert.equal(init.status, 0, init.stderr);
+
+    writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a + b; // modified\n');
+    writeFileSync(join(dir, 'src/trigger-sig.txt'), 'trigger\n');
+
+    const child = spawn(process.execPath, [scriptPath, 'commit-cut', '--reason', 'signal test'], {
+      cwd: dir,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stderr = '';
+    child.stderr.on('data', (c) => {
+      stderr += c.toString();
+    });
+
+    await new Promise((r) => setTimeout(r, 600));
+    child.kill('SIGTERM');
+
+    const exitCode = await new Promise((resolveExit) => {
+      child.on('close', (code) => resolveExit(code));
+    });
+    assert.notEqual(exitCode, 0, 'Expected non-zero exit after SIGTERM');
+    assert.match(stderr, /Received SIGTERM/i);
+    assert.equal(existsSync(join(dir, '.git', 'provedead.lock')), false, 'Lockfile must be cleaned up on SIGTERM');
+    assert.equal(git(['status', '--porcelain'], dir), '', 'Working tree must be reverted cleanly on SIGTERM');
+    assert.match(readFileSync(join(dir, 'src/live.mjs'), 'utf8'), /a \+ b;\n$/);
+
+    // Wait past grandchild timer to prove verify process tree was terminated
+    await new Promise((r) => setTimeout(r, 1600));
+    assert.equal(existsSync(sentinelFile), false, 'Verify grandchild should not survive SIGTERM');
+  } finally {
+    safeRm(dir);
+    safeRm(sentinelDir);
+  }
+});
+
+test('init validates git identity upfront and commit-cut handles git commit failure cleanly without stack trace (Issue #3)', () => {
+  const nullCfg = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  const noIdentEnv = {
+    GIT_CONFIG_GLOBAL: nullCfg,
+    GIT_CONFIG_SYSTEM: nullCfg,
+    GIT_AUTHOR_NAME: '',
+    GIT_AUTHOR_EMAIL: '',
+    GIT_COMMITTER_NAME: '',
+    GIT_COMMITTER_EMAIL: ''
+  };
+
+  // Part A: init fails fast when git identity is missing (no branch left behind, no stack trace)
+  const repoA = makeTempRepo();
+  try {
+    git(['config', '--local', '--unset', 'user.name'], repoA.dir);
+    git(['config', '--local', '--unset', 'user.email'], repoA.dir);
+    const res = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], repoA.dir, noIdentEnv);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Git commit identity is not configured/i);
+    assert.ok(!/^\s+at\s+/m.test(res.stderr), 'Should not dump a raw Node stack trace');
+    assert.equal(git(['branch', '--list', 'provedead/*'], repoA.dir), '');
+  } finally {
+    safeRm(repoA.dir);
+  }
+
+  // Part B: commit-cut catches git commit failure cleanly (e.g. identity removed mid-session), unstages index, no stack trace
+  const repoB = makeTempRepo();
+  try {
+    const init = runProvedead(['init', '--verify', 'node tests/app.test.mjs'], repoB.dir);
+    assert.equal(init.status, 0, init.stderr);
+
+    // Remove identity mid-session to force `git commit` failure
+    git(['config', '--local', '--unset', 'user.name'], repoB.dir);
+    git(['config', '--local', '--unset', 'user.email'], repoB.dir);
+    rmSync(join(repoB.dir, 'src/dead.mjs'));
+
+    const res = runProvedead(['commit-cut', '--reason', 'dead file'], repoB.dir, noIdentEnv);
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /git commit failed/i);
+    assert.ok(!/^\s+at\s+/m.test(res.stderr), 'Should not dump a raw Node stack trace');
+    assert.equal(git(['diff', '--cached', '--name-only'], repoB.dir), '', 'Index must be unstaged cleanly after commit failure');
+  } finally {
+    safeRm(repoB.dir);
   }
 });
