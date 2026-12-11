@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.5.4 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.5.5 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.5.4';
+const VERSION = '0.5.5';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -1907,6 +1907,55 @@ function buildJsImportGraph(scanRoot, srcRecords) {
 const RUNTIME_DISPATCH_PATH_RE =
   /(^|\/)(plugins?|handlers?|webhooks?|jobs?|crons?|tasks?|listeners?|subscribers?|routes?|controllers?|middlewares?|workers?|commands?)\//i;
 
+const NEXTJS_CONVENTION_FILE_RE =
+  /(^|\/)(page|layout|template|loading|error|global-error|not-found|route|default|middleware|proxy|instrumentation|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.[^/]+$/i;
+
+const NEXTJS_RESERVED_EXPORTS = new Set([
+  'metadata',
+  'generateMetadata',
+  'viewport',
+  'generateViewport',
+  'generateStaticParams',
+  'generateImageMetadata',
+  'generateSitemaps',
+  'dynamic',
+  'dynamicParams',
+  'revalidate',
+  'fetchCache',
+  'runtime',
+  'preferredRegion',
+  'maxDuration',
+  'experimental_ppr',
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+  'register',
+  'onRequestError',
+  'middleware',
+  'proxy',
+  'config',
+  'getServerSideProps',
+  'getStaticProps',
+  'getStaticPaths'
+]);
+
+function isFrameworkReservedExport(filePath, symbolName) {
+  const norm = normalizeRelPath(filePath);
+  if (!NEXTJS_RESERVED_EXPORTS.has(symbolName)) return false;
+  if (NEXTJS_CONVENTION_FILE_RE.test(norm)) return true;
+  if (
+    /(^|\/)(src\/)?pages\//i.test(norm) &&
+    /^(getServerSideProps|getStaticProps|getStaticPaths|config)$/.test(symbolName)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function classifyConfidence({
   isFallback,
   hasTraps,
@@ -2224,8 +2273,16 @@ async function cmdScan(flags) {
 
   for (const e of exportCandidates) {
     const hints = Array.isArray(e.hints) ? [...e.hints] : [];
+    const isFrameworkExport = isFrameworkReservedExport(e.file, e.name);
+    if (isFrameworkExport) {
+      hints.push('Matches framework reserved export (Next.js/App Router)');
+      e.classification = 'likely-trap';
+    }
     const hasDynamicLookup = e.classification === 'verify-dynamic-lookup' || hints.some((h) => /bracket property|dynamic/i.test(h));
-    const hasTraps = e.classification === 'likely-trap' || hints.some((h) => /public entrypoint|Feature-gated|FFI|reflection|Exported Go/i.test(h));
+    const hasTraps =
+      isFrameworkExport ||
+      e.classification === 'likely-trap' ||
+      hints.some((h) => /public entrypoint|Feature-gated|FFI|reflection|Exported Go|framework reserved/i.test(h));
     const isRuntimeDispatchPath = RUNTIME_DISPATCH_PATH_RE.test(normalizeRelPath(e.file));
     if (isRuntimeDispatchPath && !hasTraps && !hasDynamicLookup) {
       hints.push('Path matches runtime/registry dispatch convention — verify DB/config/external dispatch before cutting (capped at MEDIUM)');
