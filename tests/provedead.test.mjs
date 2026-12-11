@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.1');
+    assert.equal(ver.stdout, 'provedead 0.5.2');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1304,6 +1304,7 @@ test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata a
   const codexMarket = readJson('.agents/plugins/marketplace.json');
   const codexPlugin = readJson('.codex-plugin/plugin.json');
   const agyPlugin = readJson('plugin.json');
+  const geminiExt = readJson('gemini-extension.json');
 
   assert.equal(claudePlugin.name, 'provedead');
   assert.equal(claudePlugin.version, pkg.version);
@@ -1311,6 +1312,9 @@ test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata a
   assert.equal(codexPlugin.version, pkg.version);
   assert.equal(agyPlugin.name, 'provedead');
   assert.equal(agyPlugin.version, pkg.version);
+  assert.equal(geminiExt.name, 'provedead');
+  assert.equal(geminiExt.version, pkg.version);
+  assert.equal(geminiExt.contextFileName, 'AGENTS.md');
 
   // Marketplace entries
   assert.equal(claudeMarket.name, 'provedead');
@@ -1347,13 +1351,20 @@ test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata a
     assert.ok(allowedAgyKeys.has(key), `Unexpected key in plugin.json: ${key}`);
   }
 
-  // All 3 bundled skills have valid frontmatter matching directory name
-  for (const skillName of ['provedead', 'provedead-scan', 'provedead-diff']) {
+  // All 4 bundled skills have valid frontmatter matching directory name
+  for (const skillName of ['provedead', 'provedead-scan', 'provedead-diff', 'provedead-help']) {
     const skillMd = readFileSync(join(repoRoot, 'skills', skillName, 'SKILL.md'), 'utf8');
     const fmMatch = skillMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     assert.ok(fmMatch, `${skillName}/SKILL.md must have YAML frontmatter`);
     assert.match(fmMatch[1], new RegExp(`^name:\\s*${skillName}\\s*$`, 'm'));
     assert.match(fmMatch[1], /^description:/m);
+  }
+
+  // Gemini CLI command definitions exist and declare description + prompt
+  for (const cmdName of ['provedead', 'provedead-scan', 'provedead-diff', 'provedead-help']) {
+    const toml = readFileSync(join(repoRoot, 'commands', `${cmdName}.toml`), 'utf8');
+    assert.match(toml, /^description\s*=/m, `${cmdName}.toml must declare description`);
+    assert.match(toml, /^prompt\s*=/m, `${cmdName}.toml must declare prompt`);
   }
 
   // GitHub Action Marketplace limits: description <= 125 chars, branding present
@@ -1367,4 +1378,58 @@ test('plugin manifests, bundled skills frontmatter, and GitHub Action metadata a
   assert.match(actionYml, /^branding:\s*$/m);
   assert.match(actionYml, /^\s+icon:\s*['"]?[a-z0-9-]+['"]?\s*$/m);
   assert.match(actionYml, /^\s+color:\s*['"]?[a-z-]+['"]?\s*$/m);
+});
+
+test('runtime-dispatch convention paths (plugins/webhooks/handlers/jobs) are capped at MEDIUM and blocked in auto mode', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/utils'), { recursive: true });
+    mkdirSync(join(dir, 'src/plugins'), { recursive: true });
+    mkdirSync(join(dir, 'src/webhooks'), { recursive: true });
+
+    // Ordinary isolated cycle outside runtime-dispatch dirs -> HIGH
+    writeFileSync(join(dir, 'src/utils/cycle-a.mjs'), "import { b } from './cycle-b.mjs';\nexport const a = () => b();\n");
+    writeFileSync(join(dir, 'src/utils/cycle-b.mjs'), "import { a } from './cycle-a.mjs';\nexport const b = () => a();\n");
+
+    // Isolated cycle inside plugins/ (could be loaded via DB/registry) -> capped at MEDIUM
+    writeFileSync(join(dir, 'src/plugins/db-a.mjs'), "import { dbB } from './db-b.mjs';\nexport const dbA = () => dbB();\n");
+    writeFileSync(join(dir, 'src/plugins/db-b.mjs'), "import { dbA } from './db-a.mjs';\nexport const dbB = () => dbA();\n");
+
+    // Standalone webhook handler with 0 static references -> capped at MEDIUM with explicit hint
+    writeFileSync(join(dir, 'src/webhooks/stripe-hook.mjs'), 'export function handleStripeEvent(e) { return e; }\n');
+
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add runtime-dispatch convention files'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const byFile = new Map(parsed.fileCandidates.map((c) => [c.file, c]));
+
+    assert.equal(byFile.get('src/utils/cycle-a.mjs')?.confidence, 'HIGH');
+    assert.equal(byFile.get('src/utils/cycle-b.mjs')?.confidence, 'HIGH');
+
+    const pluginA = byFile.get('src/plugins/db-a.mjs');
+    assert.equal(pluginA?.confidence, 'MEDIUM');
+    assert.equal(pluginA?.action, 'NEEDS_REVIEW');
+    assert.ok(pluginA?.hints.some((h) => /runtime\/registry dispatch convention/i.test(h)));
+
+    const webhook = byFile.get('src/webhooks/stripe-hook.mjs');
+    assert.equal(webhook?.confidence, 'MEDIUM');
+    assert.equal(webhook?.action, 'NEEDS_REVIEW');
+    assert.ok(webhook?.hints.some((h) => /runtime\/registry dispatch convention/i.test(h)));
+
+    // Confirm --mode auto mechanically refuses cutting the MEDIUM webhook candidate
+    const init = runProvedead(['init', '--mode', 'auto'], dir);
+    assert.equal(init.status, 0, init.stderr);
+    rmSync(join(dir, 'src/webhooks/stripe-hook.mjs'));
+    const blocked = runProvedead(
+      ['commit-cut', '--target', 'src/webhooks/stripe-hook.mjs', '--confidence', 'MEDIUM', '--reason', 'runtime-dispatch capped'],
+      dir
+    );
+    assert.equal(blocked.status, 2);
+    assert.equal(existsSync(join(dir, 'src/webhooks/stripe-hook.mjs')), true, 'webhook file must be restored');
+  } finally {
+    safeRm(dir);
+  }
 });

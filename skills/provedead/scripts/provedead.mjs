@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.5.1 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.5.2 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.5.1';
+const VERSION = '0.5.2';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -1728,11 +1728,22 @@ function buildJsImportGraph(scanRoot, srcRecords) {
   return { importsMap, importedByMap };
 }
 
-function classifyConfidence({ isFallback, hasTraps, hasGlobalDynamic, hasDynamicLookup, isIsolatedCycle, isUnscanned }) {
+const RUNTIME_DISPATCH_PATH_RE =
+  /(^|\/)(plugins?|handlers?|webhooks?|jobs?|crons?|tasks?|listeners?|subscribers?|routes?|controllers?|middlewares?|workers?|commands?)\//i;
+
+function classifyConfidence({
+  isFallback,
+  hasTraps,
+  hasGlobalDynamic,
+  hasDynamicLookup,
+  isRuntimeDispatchPath,
+  isIsolatedCycle,
+  isUnscanned
+}) {
   if (isUnscanned) return { confidence: 'UNKNOWN', action: 'NEEDS_REVIEW' };
   if (hasTraps) return { confidence: 'LOW', action: 'KEEP_TRAP' };
   if (hasGlobalDynamic) return { confidence: 'UNKNOWN', action: 'NEEDS_REVIEW' };
-  if (hasDynamicLookup) return { confidence: 'MEDIUM', action: 'NEEDS_REVIEW' };
+  if (hasDynamicLookup || isRuntimeDispatchPath) return { confidence: 'MEDIUM', action: 'NEEDS_REVIEW' };
   if (isFallback && !isIsolatedCycle) return { confidence: 'MEDIUM', action: 'NEEDS_REVIEW' };
   return { confidence: 'HIGH', action: 'SAFE_CANDIDATE' };
 }
@@ -2007,18 +2018,24 @@ async function cmdScan(flags) {
 
   // Deterministic confidence & risk classification (0 AI tokens) + module import impact
   for (const c of fileCandidates) {
-    const hints = c.hints ?? [];
+    const hints = Array.isArray(c.hints) ? [...c.hints] : [];
     const isIsolatedCycle = hints.some((h) => /Isolated mutual cycle/i.test(h));
     const hasGlobalDynamic = hints.some((h) => /import\.meta\.glob|require\.context/i.test(h));
     const hasTraps = c.classification === 'likely-trap' || (hints.length > 0 && !isIsolatedCycle && !hasGlobalDynamic);
+    const isRuntimeDispatchPath = RUNTIME_DISPATCH_PATH_RE.test(normalizeRelPath(c.file));
+    if (isRuntimeDispatchPath && !hasTraps && !hasGlobalDynamic) {
+      hints.push('Path matches runtime/registry dispatch convention — verify DB/config/external dispatch before cutting (capped at MEDIUM)');
+    }
     const { confidence, action } = classifyConfidence({
       isFallback,
       hasTraps,
       hasGlobalDynamic,
       hasDynamicLookup: false,
+      isRuntimeDispatchPath,
       isIsolatedCycle,
       isUnscanned
     });
+    c.hints = hints;
     c.confidence = confidence;
     c.action = action;
     if (jsImportGraph) {
@@ -2030,17 +2047,23 @@ async function cmdScan(flags) {
   }
 
   for (const e of exportCandidates) {
-    const hints = e.hints ?? [];
+    const hints = Array.isArray(e.hints) ? [...e.hints] : [];
     const hasDynamicLookup = e.classification === 'verify-dynamic-lookup' || hints.some((h) => /bracket property|dynamic/i.test(h));
     const hasTraps = e.classification === 'likely-trap' || hints.some((h) => /public entrypoint|Feature-gated|FFI|reflection|Exported Go/i.test(h));
+    const isRuntimeDispatchPath = RUNTIME_DISPATCH_PATH_RE.test(normalizeRelPath(e.file));
+    if (isRuntimeDispatchPath && !hasTraps && !hasDynamicLookup) {
+      hints.push('Path matches runtime/registry dispatch convention — verify DB/config/external dispatch before cutting (capped at MEDIUM)');
+    }
     const { confidence, action } = classifyConfidence({
       isFallback,
       hasTraps,
       hasGlobalDynamic: false,
       hasDynamicLookup,
+      isRuntimeDispatchPath,
       isIsolatedCycle: false,
       isUnscanned
     });
+    e.hints = hints;
     e.confidence = confidence;
     e.action = action;
   }

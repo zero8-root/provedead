@@ -1,8 +1,8 @@
 # Installation
 
-`provedead` ships both native **Plugin Marketplace** manifests (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `plugin.json`) and the open **Agent Skills** (`SKILL.md` + `scripts/` + `references/`) layout. Requires Node.js >= 20 and Git.
+`provedead` ships native **Plugin Marketplace / Extension** manifests (`.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`, `plugin.json`, `gemini-extension.json`, `commands/`) alongside the open **Agent Skills** (`SKILL.md` + `scripts/` + `references/`) layout. Requires Node.js >= 20 and Git.
 
-## 1. Install via Native `/plugin` Marketplace
+## 1. Install via Native `/plugin` Marketplace & Extensions
 
 ### Claude Code
 
@@ -15,12 +15,16 @@ Send the two `/plugin` commands as separate prompts:
 /plugin install provedead@provedead
 ```
 
+> **Auto-update tip:** Open `/plugin` → **Marketplaces** → select `provedead` → **Enable auto-update**. Claude Code will then pull new releases automatically at startup (run `/reload-plugins` when prompted).
+
 ### OpenAI Codex
 
 ```bash
 codex plugin marketplace add zero8-root/provedead
 codex plugin add provedead@provedead
 ```
+
+*(When installed as a Codex plugin, skills are namespaced under `$provedead:*`, e.g. `$provedead:provedead-scan`.)*
 
 ### GitHub Copilot CLI
 
@@ -36,7 +40,7 @@ Or inside an interactive Copilot CLI session:
 /plugin install provedead@provedead
 ```
 
-*(Copilot CLI namespaces plugin skills under the plugin name, e.g. `/provedead:provedead-scan`.)*
+*(Copilot CLI namespaces plugin skills under `/provedead:*`, e.g. `/provedead:provedead-scan`.)*
 
 ### Antigravity CLI
 
@@ -44,7 +48,15 @@ Or inside an interactive Copilot CLI session:
 agy plugin install https://github.com/zero8-root/provedead
 ```
 
-### Update & Uninstall Plugins
+### Gemini CLI / Qwen Code
+
+```bash
+gemini extensions install https://github.com/zero8-root/provedead
+```
+
+*(Qwen Code: `qwen extensions install zero8-root/provedead:provedead`.)*
+
+### Update & Uninstall Plugins / Extensions
 
 `provedead` never phones home or auto-updates in the background. Pull new releases or uninstall anytime:
 
@@ -54,10 +66,11 @@ agy plugin install https://github.com/zero8-root/provedead
 | **OpenAI Codex** | `codex plugin marketplace upgrade provedead` | `codex plugin remove provedead` |
 | **GitHub Copilot CLI** | `copilot plugin update provedead` *(or `/plugin update provedead`)* | `copilot plugin uninstall provedead` *(or `/plugin uninstall provedead`)* |
 | **Antigravity CLI** | Re-run `agy plugin install https://github.com/zero8-root/provedead` | `agy plugin uninstall provedead` |
+| **Gemini CLI** | `gemini extensions update provedead` | `gemini extensions uninstall provedead` |
 
 ## 2. Install via Universal `skills` CLI (All Agents)
 
-Install the full 3-skill suite (`provedead`, `provedead-scan`, `provedead-diff`):
+Install the full 4-skill suite (`provedead`, `provedead-scan`, `provedead-diff`, `provedead-help`):
 
 ```bash
 npx skills add zero8-root/provedead
@@ -71,35 +84,32 @@ Or install only the core skill:
 npx skills add zero8-root/provedead --skill provedead
 ```
 
-### Update & Uninstall
-
-`provedead` never phones home or auto-updates in the background. Pull the latest version manually anytime:
+### Update & Uninstall (`skills` CLI)
 
 ```bash
 # Update installed skills
 npx skills update
 # (or re-install globally: npx skills add zero8-root/provedead -g -y)
 
-# Remove all 3 skills
-npx skills remove provedead provedead-scan provedead-diff
+# Remove all 4 skills
+npx skills remove provedead provedead-scan provedead-diff provedead-help
 ```
 
 Check your installed harness version anytime with `node .agents/skills/provedead/scripts/provedead.mjs --version`.
 
 ### Invocation by Agent
 
-Each agent binds the skill `name` from `SKILL.md` to its native trigger prefix automatically:
-
-| Agent | Full Cleanup | Read-Only Scan | PR / Branch Diff |
-| :--- | :---: | :---: | :---: |
-| **Claude Code / Antigravity / Cursor** | `/provedead` | `/provedead-scan` | `/provedead-diff` |
-| **OpenAI Codex** | `$provedead` | `$provedead-scan` | `$provedead-diff` |
-| **Natural prompt (all agents)** | *"clean dead code with provedead"* | *"scan dead code read-only"* | *"prune dead code in this branch diff"* |
+| Agent | Full Cleanup (Assisted / Auto) | Read-Only Scan | PR / Branch Diff | Quick Reference |
+| :--- | :---: | :---: | :---: | :---: |
+| **Claude Code / Antigravity / Cursor / Gemini CLI** | `/provedead` *(or `/provedead auto`)* | `/provedead-scan` *(or `/provedead scan`)* | `/provedead-diff` *(or `/provedead diff`)* | `/provedead-help` |
+| **OpenAI Codex** | `$provedead` *(plugin: `$provedead:provedead`)* | `$provedead-scan` *(plugin: `$provedead:provedead-scan`)* | `$provedead-diff` *(plugin: `$provedead:provedead-diff`)* | `$provedead-help` |
+| **GitHub Copilot CLI (`/plugin`)** | `/provedead:provedead` | `/provedead:provedead-scan` | `/provedead:provedead-diff` | `/provedead:provedead-help` |
+| **Natural prompt (all agents)** | *"clean dead code with provedead"* | *"scan dead code read-only"* | *"prune dead code in this branch diff"* | *"provedead help"* |
 
 ## 3. Manual Installation
 
 ### Antigravity / Codex / Universal `.agents`
-Copy `skills/provedead/`, `skills/provedead-scan/`, and `skills/provedead-diff/` into your project or global skills directory:
+Copy `skills/provedead/`, `skills/provedead-scan/`, `skills/provedead-diff/`, and `skills/provedead-help/` into your project or global skills directory:
 
 ```text
 .agents/skills/
@@ -112,7 +122,9 @@ Copy `skills/provedead/`, `skills/provedead-scan/`, and `skills/provedead-diff/`
 │       └── lang-python-go-rust.md
 ├── provedead-scan/
 │   └── SKILL.md
-└── provedead-diff/
+├── provedead-diff/
+│   └── SKILL.md
+└── provedead-help/
     └── SKILL.md
 ```
 
@@ -127,7 +139,7 @@ Copy those folders into `.cursor/skills/` or `.agents/skills/`, or reference `AG
 You can run the deterministic harness directly from any repository without an AI agent. `init` automatically reads `.provedead.json` or detects your package manager (`npm`/`pnpm`/`yarn`/`bun`), verify command, and untracked build folder (`tsconfig.json` `outDir`):
 
 ```bash
-# 1. Read-only scan + trap pre-screen (JS/TS, Python, Go, Rust)
+# 1. Read-only scan + confidence & trap pre-screen (JS/TS, Python, Go, Rust)
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs scan
 
 # 2. Start isolated session on a clean repo (auto-detects PM, verify & clean dir)
@@ -136,6 +148,7 @@ node /path/to/provedead/skills/provedead/scripts/provedead.mjs init
 # 3. Delete or edit one dead-code target, then verify & commit atomically
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs commit-cut \
   --target "src/utils/date-format.ts" \
+  --confidence HIGH \
   --reason "Unreachable from all package entrypoints"
 
 # 4. Print receipt from real git stats, close session, and log to ~/.provedead/history.jsonl
@@ -145,16 +158,16 @@ node /path/to/provedead/skills/provedead/scripts/provedead.mjs receipt --close
 node /path/to/provedead/skills/provedead/scripts/provedead.mjs board
 ```
 
-Optional overrides on `init`: `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--timeout <sec>` (or save them once in `.provedead.json`).
+Optional overrides on `init`: `--mode assisted|auto`, `--verify "<cmd>"`, `--clean "dist,.next"`, `--protect "src/billing"`, `--timeout <sec>` (or save them once in `.provedead.json`).
 
-> **Security note:** `init` and `commit-cut` run the detected verification command in a shell. Inspect the command via `scan` first and never run `provedead` on untrusted repositories.
+> **Security note:** `init` and `commit-cut` run the detected verification command; inspect the command via `scan` first, never point `verify` at a production database or live API, and never run `provedead` on untrusted repositories.
 
-## 5. Team CI (GitHub Action)
+## 5. Team CI (GitHub Actions Marketplace)
 
-Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
+Published on **[GitHub Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)**. Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
 
 ```yaml
-- uses: zero8-root/provedead@v0.5.1
+- uses: zero8-root/provedead@v0.5.2
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'

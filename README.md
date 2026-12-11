@@ -10,12 +10,13 @@
 
 <p align="center">
   <strong>Prove code is dead before you cut it.</strong><br>
-  A zero-dependency git &amp; verification harness + Agent Skill so every dead-code cut is evidenced, verified, and reversible.
+  A zero-dependency git &amp; verification layer + Agent Skill suite so every AI or manual dead-code cut is evidenced, gated, atomically committed, and reversible.
 </p>
 
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.1-0f172a?style=flat-square"></a>
+  <a href="https://github.com/marketplace/actions/provedead-read-only-scan"><img alt="GitHub Marketplace" src="https://img.shields.io/badge/GitHub%20Marketplace-Action-10b981?style=flat-square&logo=githubactions&logoColor=white"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.2-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -23,12 +24,14 @@
 
 <p align="center">
   <sub>
-    <a href="#install--use-zero-flags-needed">Install</a> &nbsp;&middot;&nbsp;
+    <a href="#install--update-zero-flags-needed">Install</a> &nbsp;&middot;&nbsp;
+    <a href="#modes--commands">Commands</a> &nbsp;&middot;&nbsp;
     <a href="#how-it-works">How It Works</a> &nbsp;&middot;&nbsp;
     <a href="#without-vs-with-provedead">Benchmark</a> &nbsp;&middot;&nbsp;
     <a href="#local-0v-audit-bench-provedead-board">0V Audit Bench</a> &nbsp;&middot;&nbsp;
-    <a href="#team-ci-reusable-github-action">Team CI</a> &nbsp;&middot;&nbsp;
-    <a href="#whats-mechanically-locked--hardened">Safety</a>
+    <a href="#team-ci-github-actions-marketplace">GitHub Action</a> &nbsp;&middot;&nbsp;
+    <a href="#whats-mechanically-locked--hardened">Safety</a> &nbsp;&middot;&nbsp;
+    <a href="#faq">FAQ</a>
   </sub>
 </p>
 
@@ -36,9 +39,13 @@
   <img alt="provedead — Prove code is dead before you cut it" src="./assets/hero-banner.png" width="100%">
 </p>
 
+- **Deterministic tools first (0 wasted AI tokens):** `provedead scan` scores `HIGH`/`MEDIUM`/`LOW`/`UNKNOWN` confidence, detects isolated mutual dead cycles (Tarjan SCC), pre-screens runtime traps, and caches unchanged repo scans locally before an AI reads a single source file.
+- **Verification layer between AI Agents & Git:** Instead of asking an AI prompt to "be careful", `provedead.mjs` mechanically enforces an isolated branch, multi-step `verifySteps` gates, locked test/config paths, explicit file-only staging, atomic commits, and verified backup rollback on failure.
+- **When uncertain, don't delete:** Runtime-dispatch paths (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `routes/`, etc.) are capped at `MEDIUM`, `LOW`/`UNKNOWN` cuts are blocked (`exit 2`), and every receipt is computed directly from real `git` diffs.
+
 ---
 
-## Install & Use (Zero Flags Needed)
+## Install & Update (Zero Flags Needed)
 
 **Universal Agent Skills** *(Claude Code, Codex, Cursor, Antigravity, Windsurf, ...)*:
 
@@ -46,7 +53,7 @@
 npx skills add zero8-root/provedead
 ```
 
-**Native `/plugin` Marketplace:**
+**Native `/plugin` Marketplace & Extensions:**
 
 | Platform | Install | Update |
 | :--- | :--- | :--- |
@@ -54,18 +61,30 @@ npx skills add zero8-root/provedead
 | **OpenAI Codex** | `codex plugin marketplace add zero8-root/provedead`<br>`codex plugin add provedead@provedead` | `codex plugin marketplace upgrade provedead` |
 | **GitHub Copilot CLI** | `/plugin marketplace add zero8-root/provedead`<br>`/plugin install provedead@provedead` | `/plugin update provedead` *(or `copilot plugin update provedead`)* |
 | **Antigravity CLI** | `agy plugin install https://github.com/zero8-root/provedead` | `agy plugin install https://github.com/zero8-root/provedead` *(re-run)* |
+| **Gemini CLI / Qwen Code** | `gemini extensions install https://github.com/zero8-root/provedead` | `gemini extensions update provedead` |
 
-> **Update & Uninstall:** For `skills` CLI, run `npx skills update` (or `npx skills remove provedead provedead-scan provedead-diff`). To uninstall a plugin, run `/plugin remove provedead` (Claude Code), `codex plugin remove provedead` (Codex), `copilot plugin uninstall provedead` (Copilot CLI), or `agy plugin uninstall provedead` (Antigravity). `provedead` never auto-updates or phones home in the background.
+> **Claude Code Auto-Update Tip:** Set once via `/plugin` → **Marketplaces** → `provedead` → **Enable auto-update**.
+>
+> **Uninstall:** `npx skills remove provedead provedead-scan provedead-diff provedead-help` · `/plugin remove provedead` *(Claude Code)* · `codex plugin remove provedead` *(Codex)* · `copilot plugin uninstall provedead` *(Copilot CLI)* · `agy plugin uninstall provedead` *(Antigravity)* · `gemini extensions uninstall provedead` *(Gemini CLI)*.
+>
+> **Security Notice:** Only install from `zero8-root/provedead`. Zero external dependencies, no binaries/executables, 100% local — never auto-updates or phones home in the background. See [INSTALL.md](./INSTALL.md) for manual setup & standalone CLI usage.
 
-Invoke a skill inside any git repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
+---
 
-| Skill | What It Does | Claude Code / Antigravity / Cursor | OpenAI Codex |
-| :--- | :--- | :---: | :---: |
-| **`provedead`** | Full-repo scan, triage, isolated branch, atomic verified cuts & receipt | `/provedead` | `$provedead` |
-| **`provedead-scan`** | Strictly read-only audit & trap pre-screen (zero file/git edits) | `/provedead-scan` | `$provedead-scan` |
-| **`provedead-diff`** | PR / branch-scoped cleanup on changed files only (daily driver) | `/provedead-diff` | `$provedead-diff` |
+## Modes & Commands
 
-> Each agent binds `name` in `SKILL.md` to its native prefix (`/` or `$`) automatically, or triggers from natural prompts like *"clean up dead code with provedead"*. See [INSTALL.md](./INSTALL.md) for sandboxed-agent tips, manual setup, and standalone CLI usage.
+Invoke inside any git repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
+
+| Command | Level / Scope | What It Does |
+| :--- | :--- | :--- |
+| **`/provedead-scan`** *(or `/provedead scan`)* | **Level 1 — Scan Only** | Strictly read-only audit, confidence scoring & runtime-trap pre-screen (`0` file/git edits) |
+| **`/provedead`** *(or `/provedead assisted`)* | **Level 2 — Assisted (Default)** | Scan → show evidence & verify command → wait for approval → atomic verified cuts on an isolated branch |
+| **`/provedead auto`** | **Level 3 — Auto (`HIGH` only)** | Runs `init --mode auto` and cuts **only `HIGH` confidence** items (`MEDIUM`/`LOW`/`UNKNOWN` skipped) |
+| **`/provedead-diff`** *(or `/provedead diff`)* | **PR / Branch Diff** | Daily driver: prune newly introduced dead code in changed files only |
+| **`/provedead board`** | **0V Audit Bench** | Open the local HTML audit dashboard built from `~/.provedead/history.jsonl` |
+| **`/provedead-help`** | **Quick Reference** | One-shot cheat sheet of modes, confidence levels, rollback & update commands |
+
+> **Prefixes & Plugin Namespaces:** Claude Code, Antigravity, Cursor, and Gemini CLI use `/` (`/provedead-scan`). OpenAI Codex uses `$` (`$provedead-scan`, or `$provedead:provedead-scan` when installed as a Codex plugin). Copilot CLI plugin skills are namespaced as `/provedead:provedead-scan`. All agents also trigger on natural prompts like *"scan dead code read-only with provedead"*.
 
 ---
 
@@ -87,7 +106,7 @@ Measured on our neutral 22-file TypeScript/ESM fixture ([benchmarks/README.md](.
   <img alt="Benchmark comparison: knip --fix vs Stock AI Agent vs provedead Harness" src="./assets/comparison-visual.png" width="100%">
 </p>
 
-> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. The `provedead` card is an **`n=1` end-to-end workflow verification** using local `knip`/`eslint` + agent triage (not a statistical comparison against stock `n=10`, and not from the built-in fallback scanner alone). `provedead` exists to enforce the mechanical git & verification safety rails that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local audit history (`board`).
+> **Honest note:** Modern coding agents already triage small repos well—`provedead` doesn't claim to outsmart them. The `provedead` card is an **`n=1` end-to-end workflow verification** using local `knip`/`eslint` + agent triage (not a statistical comparison against stock `n=10`, and not from the built-in fallback scanner alone). `provedead` exists to enforce the mechanical git & verification layer that stock agents skipped in **10/10** runs, plus deterministic trap pre-screening (`scan`) and local audit history (`board`).
 
 <details>
 <summary><strong>View full benchmark breakdown table</strong></summary>
@@ -104,7 +123,7 @@ Measured on our neutral 22-file TypeScript/ESM fixture ([benchmarks/README.md](.
 
 ## Local 0V Audit Bench (`provedead board`)
 
-Every completed session (`receipt --close`) logs a 1-line record locally to `~/.provedead/history.jsonl` (100% local, zero cloud, zero dependencies). Run `provedead.mjs board` anytime to audit every atomic cut commit, inspect spared live traps, copy the 2-line rollback, or export a PNG summary card:
+Every completed session (`receipt --close`) logs a 1-line record locally to `~/.provedead/history.jsonl` (100% local, zero cloud, zero dependencies). Run `/provedead board` (or `provedead.mjs board`) anytime to audit every atomic cut commit, inspect spared live traps, copy the 2-line rollback, or export a PNG summary card:
 
 <p align="center">
   <img alt="provedead 0V Audit Bench from real E2E run" src="./assets/board-preview.png" width="100%">
@@ -162,9 +181,9 @@ Skipped / Kept:
 
 ---
 
-## Team CI (Reusable GitHub Action)
+## Team CI (GitHub Actions Marketplace)
 
-Run `provedead` read-only dead-code and runtime-trap screening on every Pull Request—uploads JSON & Markdown reports as workflow artifacts and maintains one idempotent PR comment:
+Available on the **[GitHub Actions Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)** (`Code quality` · `Testing`). Run read-only dead-code and runtime-trap screening on every Pull Request—uploads JSON & Markdown reports as workflow artifacts and maintains one idempotent PR comment:
 
 ```yaml
 name: Dead Code Scan
@@ -183,7 +202,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.5.1
+      - uses: zero8-root/provedead@v0.5.2
         with:
           post-pr-comment: 'true'
           upload-artifact: 'true'
@@ -191,6 +210,26 @@ jobs:
 ```
 
 Works across **JS/TS** (`knip`, `eslint`, or built-in zero-dep fallback scanner across any repo layout—no `src/` folder required), **Python** (`ruff`, `vulture`), **Go** (`go vet`, `deadcode`), and **Rust** (`cargo check`)—zero unpinned downloads, zero file mutations, and an explicit `UNSCANNED` banner whenever no local analyzer is installed.
+
+<details>
+<summary><strong>Action Inputs &amp; Outputs Reference</strong></summary>
+
+| Input | Default | Description |
+| :--- | :---: | :--- |
+| `working-directory` | `.` | Directory to scan (relative to repository root) |
+| `fail-on-dead` | `'false'` | Fail the CI step if candidate dead files are found (`'true'` or `'false'`) |
+| `post-pr-comment` | `'true'` | Post or update a single idempotent PR comment on `pull_request` events |
+| `upload-artifact` | `'true'` | Upload JSON and Markdown scan reports as workflow artifacts |
+
+| Output | Description |
+| :--- | :--- |
+| `dead-files` | Number of candidate dead files detected |
+| `trap-files` | Number of likely runtime trap files detected |
+| `exports` | Number of unused export/symbol candidates detected |
+| `lint-findings` | Number of unused local / unreachable lint findings |
+| `report-path` | Path to generated Markdown report |
+
+</details>
 
 ---
 
@@ -205,13 +244,13 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `vitest/jest/playwright/knip/next/vite` configs |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `prisma/migrations/` |
 
-**Runtime safety & confidence architecture (`v0.5.1`):**
+**Runtime safety & verification layer (`v0.5.2`):**
 
-- **Deterministic Confidence & Risk Engine (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN` (`SAFE_CANDIDATE` / `NEEDS_REVIEW` / `KEEP_TRAP`), attaches module import impact (`imports` / `importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json` (keyed by `HEAD` + working-tree status). Works across any repo layout via `git ls-files -z` with full non-ASCII UTF-8 safety (`core.quotepath=false`) and an honest `FALLBACK` / `UNSCANNED` status.
-- **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH`. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`)—*when uncertain, don't delete*.
+- **Deterministic Confidence Engine + Runtime-Dispatch Path Guardrail (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN`, attaches module import impact (`imports`/`importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json`. Files inside runtime/registry convention directories (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `tasks/`, `listeners/`, `routes/`, `controllers/`, `workers/`) are automatically capped at `MEDIUM` (`NEEDS_REVIEW`) so `--mode auto` can never auto-delete DB- or registry-loaded code.
+- **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH`. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`).
 - **Verified Zero-Loss Backup Rollback (`rollbackVerified`):** On failed verify, timeout, or `SIGINT`/`SIGTERM`, tracked files revert via `git reset --hard`, untracked files move to `.git/provedead-backups/<timestamp>/` with integrity checks (never deleting originals if backup fails), and `safeRevertTo()` verifies `HEAD` + working-tree cleanliness before reporting `rollbackVerified: true`.
 - **Optional Multi-Step `verifySteps` & Explicit Git Staging:** Configure named gates in `.provedead.json` (`build`, `typecheck`, `lint`, `test`) with before-vs-after receipt summaries. Stages only verified cut files (supporting both unstaged `rm`/`mv` and staged `git rm`/`git mv`), validates git identity upfront in `init`, and unstages cleanly on commit/hook failures.
-- **Symlink-Hardened `--clean`, Direct Execution & Signal/Timeout Tree Kill:** Walks every `--clean` segment with `lstatSync` + `realpathSync`, executes simple/array commands via `shell: false`, kills entire process trees on `--timeout` or `SIGINT`/`SIGTERM`, tail-truncates oversized failure logs, and auto-recovers stale dead-PID `.git/provedead.lock` files.
+- **Symlink-Hardened `--clean`, Direct Execution & Signal/Timeout Tree Kill:** Walks every `--clean` segment with `lstatSync` + `realpathSync`, executes simple/array commands via `shell: false`, kills entire process trees on `--timeout` or `SIGINT`/`SIGTERM`, tail-truncates oversized failure logs, handles non-ASCII UTF-8 & space-containing paths safely (`core.quotepath=false` + `-z`), and auto-recovers stale dead-PID `.git/provedead.lock` files.
 
 <details>
 <summary><strong>Optional: Advanced CLI flags &amp; <code>.provedead.json</code> config</strong></summary>
@@ -238,7 +277,7 @@ Or save repo defaults once in `.provedead.json` (`verify` accepts a string or di
     { "name": "test", "cmd": ["pnpm", "test"] }
   ],
   "clean": ["dist"],
-  "protect": ["src/billing"],
+  "protect": ["src/billing", "src/plugins"],
   "timeoutSec": 300
 }
 ```
@@ -249,11 +288,28 @@ Or save repo defaults once in `.provedead.json` (`verify` accepts a string or di
 
 ## Limitations
 
-- **Tests passing ≠ production safety.** External webhooks, DB/CMS string dispatch, or reflection outside local tests cannot be caught by local verification.
-- **Never run on untrusted repositories.** `init` and `commit-cut` execute the repo's verification command in a shell; inspect the detected command via `scan` first and only run `provedead` on codebases you trust.
+- **Static `HIGH` ≠ 100% production safety.** `HIGH` means zero static/local references were found in the repository—not a mathematical proof that external webhooks, DB/CMS-stored plugin names, or runtime reflection won't call it in production. Lock sensitive dynamic directories explicitly via `.provedead.json` `"protect"`.
+- **Rollback restores local git and files only.** `provedead` cannot reverse external side effects (such as database writes or live HTTP calls triggered by a test script)—never run a `verify` command that mutates production state.
+- **Never run on untrusted repositories.** `init` and `commit-cut` execute the repo's verification command; inspect the detected command via `scan` first and only run `provedead` on codebases you trust.
 - **Guardrail, not a sandbox.** Built to catch honest mistakes and agent workflow drift, not malicious shell scripts.
 - **No auto-removal of dependencies or comments.** Unused deps are advisory only (no lockfile churn); comments are never auto-deleted.
 - **`--clean` only wipes untracked, non-symlink directories.** Any directory containing git-tracked files or symlink components is refused automatically.
+
+---
+
+## FAQ
+
+**Will `provedead` delete files without asking me?**
+No. Default mode is Level 2 (`assisted`): it runs read-only `scan` first, shows evidence + the detected verify command, asks for confirmation, works on an isolated `provedead/cut-*` branch, and gives you an exact 2-line `Undo all` command. For pure inspection, use `/provedead-scan`.
+
+**What if a plugin or handler is loaded by name from a database or external config?**
+Static analysis cannot see inside your production database. `provedead` mitigates this in three layers: runtime-dispatch paths (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `routes/`, `controllers/`, `workers/`) are capped at `MEDIUM` (blocked from `--mode auto`), teams can lock custom folders permanently in `.provedead.json` `"protect"`, and every accepted cut sits in its own reversible atomic commit.
+
+**Does it work if my repo doesn't have `knip` or `eslint` installed?**
+Yes. For JS/TS repos without local `knip`/`eslint`, `provedead scan` falls back to its built-in zero-dependency graph & Tarjan SCC dead-cycle scanner across `git ls-files -z` (works with any folder layout, no `src/` required) and clearly marks the report as `FALLBACK`. For Python/Go/Rust without local tools installed, it reports `UNSCANNED` honestly instead of faking a clean result.
+
+**Does `provedead` send my code anywhere or auto-update silently?**
+Never. `provedead` has `0` external dependencies, makes zero network requests, stores local history only in `~/.provedead/history.jsonl`, and only updates when you run your package/plugin manager (or opt into Claude Code's marketplace auto-update yourself).
 
 ---
 
@@ -263,7 +319,7 @@ Or save repo defaults once in `.provedead.json` (`verify` accepts a string or di
 npm test
 ```
 
-Runs 36 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: plugin/marketplace manifest & GitHub Action metadata validation, deterministic confidence classification (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`) + module import impact, git-keyed scan cache + auto-invalidation, multi-level modes (`assisted`/`auto`) + mechanical `LOW`/`UNKNOWN` block, post-rollback `rollbackVerified` check, multi-step `verifySteps` pipelines with before/after receipt gates, zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling, staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, Tarjan SCC dead-cycle detection, symlink escape protection, verified untracked-file backup & failure preservation, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
+Runs 37 real-git integration tests ([tests/provedead.test.mjs](./tests/provedead.test.mjs)) on Ubuntu and Windows via GitHub Actions: runtime-dispatch path guardrail (`plugins/`/`webhooks/` capped at `MEDIUM` & blocked in `auto`), plugin/marketplace/Gemini-extension & GitHub Action metadata validation, deterministic confidence classification (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`) + module import impact, git-keyed scan cache + auto-invalidation, multi-level modes (`assisted`/`auto`) + mechanical `LOW`/`UNKNOWN` block, post-rollback `rollbackVerified` check, multi-step `verifySteps` pipelines with before/after receipt gates, zero-flag auto-detect (`npm`/`pnpm`/`yarn`/`bun`), non-ASCII UTF-8 & space-containing filename handling, staged `git rm`/`git mv` cuts, `SIGINT`/`SIGTERM` process-tree cleanup & dead-PID stale-lock recovery, upfront git identity validation & clean commit-error unstaging, Tarjan SCC dead-cycle detection, symlink escape protection, verified untracked-file backup & failure preservation, explicit git staging (`--files` + verify-generated file guard), direct `shell: false` execution, git worktrees, `board` HTML generation, CI PR report formatting, and exact undo.
 
 ## License
 
