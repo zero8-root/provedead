@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.2');
+    assert.equal(ver.stdout, 'provedead 0.5.3');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1429,6 +1429,108 @@ test('runtime-dispatch convention paths (plugins/webhooks/handlers/jobs) are cap
     );
     assert.equal(blocked.status, 2);
     assert.equal(existsSync(join(dir, 'src/webhooks/stripe-hook.mjs')), true, 'webhook file must be restored');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('builtin fallback scanner preserves /* and // inside string, template, and regex literals without false unused-import hits', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, 'src/router.mjs'),
+      [
+        "import { readFileSync, globSync } from 'node:fs';",
+        "import { add } from './live.mjs';",
+        "import { unusedHelper } from './dead.mjs';",
+        '',
+        'export function routeAndGlob() {',
+        '  const glob = "**/node_modules/**";',
+        '  const route = "/api/auth/*";',
+        '  const tpl = `prefix ${glob} /* not a comment */ ${route}`;',
+        '  const re = /\\/\\*[\\s\\S]*?\\*\\//g;',
+        '  /* multi-line block comment',
+        '     should preserve line numbers */',
+        '  return { txt: readFileSync("package.json", "utf8"), sum: add(1, 2), tpl, re, hasGlob: Boolean(globSync) };',
+        '}',
+        ''
+      ].join('\n')
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add string/template/regex comment-like literals'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const routerLint = parsed.lintFindings.filter((l) => l.file === 'src/router.mjs');
+
+    assert.equal(routerLint.length, 1, `Expected only unusedHelper, got: ${JSON.stringify(routerLint)}`);
+    assert.match(routerLint[0].message, /'unusedHelper'/);
+    assert.equal(routerLint[0].line, 3);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('dotfile JS configs (.prettierrc.js) and *_migrations directories are skipped by fallback scanner and mechanically protected', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'db/knex_migrations'), { recursive: true });
+    writeFileSync(
+      join(dir, '.prettierrc.js'),
+      'module.exports = { semi: true, singleQuote: false, tabWidth: 4 };\n'
+    );
+    writeFileSync(
+      join(dir, 'db/knex_migrations/2026-01-01-init.js'),
+      'exports.up = function (knex) { return knex.schema; };\n'
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add dotfile config and knex migration'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+
+    assert.equal(
+      parsed.exportCandidates.some((e) => e.file === '.prettierrc.js'),
+      false,
+      '.prettierrc.js must not emit unused export candidates'
+    );
+    assert.equal(
+      parsed.fileCandidates.some((f) => f.file.includes('knex_migrations')),
+      false,
+      'db/knex_migrations/* must not be flagged as dead file candidates'
+    );
+
+    const init = runProvedead(['init'], dir);
+    assert.equal(init.status, 0, init.stderr);
+    rmSync(join(dir, 'db/knex_migrations/2026-01-01-init.js'));
+    const blocked = runProvedead(['commit-cut', '--reason', 'try deleting knex migration'], dir);
+    assert.equal(blocked.status, 2);
+    assert.equal(
+      existsSync(join(dir, 'db/knex_migrations/2026-01-01-init.js')),
+      true,
+      'knex migration must be mechanically protected and restored'
+    );
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('board --no-open outputs a clickable file:/// boardUrl alongside boardPath', () => {
+  const { dir } = makeTempRepo();
+  try {
+    const histPath = join(dir, 'history.jsonl');
+    const outPath = join(dir, 'audit-board.html');
+    writeFileSync(histPath, '');
+    const res = runProvedead(['board', '--input', histPath, '--out', outPath, '--no-open'], dir);
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.status, 'generated');
+    assert.equal(parsed.boardPath, outPath);
+    assert.match(parsed.boardUrl, /^file:\/\/\//);
+    assert.ok(parsed.boardUrl.endsWith('/audit-board.html'));
+    assert.equal(existsSync(outPath), true);
   } finally {
     safeRm(dir);
   }

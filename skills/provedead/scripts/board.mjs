@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
 function parseFlags(argv) {
@@ -737,7 +738,23 @@ render();
 function tryOpenBrowser(filePath) {
   try {
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', '', filePath], { detached: true, stdio: 'ignore' }).unref();
+      const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', filePath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.on('error', () => {
+        try {
+          spawn('cmd.exe', ['/c', 'start', '', filePath], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+          }).unref();
+        } catch {
+          // non-fatal
+        }
+      });
+      child.unref();
     } else if (process.platform === 'darwin') {
       spawn('open', [filePath], { detached: true, stdio: 'ignore' }).unref();
     } else {
@@ -755,6 +772,7 @@ const entries = loadHistory(historyPath);
 const outPath = flags.out
   ? resolve(flags.out)
   : resolve(homedir(), '.provedead', 'board.html');
+const boardUrl = pathToFileURL(outPath).href;
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, buildHtml(entries, historyPath), 'utf8');
 
@@ -763,6 +781,7 @@ console.log(
     {
       status: 'generated',
       boardPath: outPath,
+      boardUrl,
       historyPath,
       sessionsLoaded: entries.length
     },

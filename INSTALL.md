@@ -167,7 +167,7 @@ Optional overrides on `init`: `--mode assisted|auto`, `--verify "<cmd>"`, `--cle
 Published on **[GitHub Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)**. Add [action.yml](./action.yml) to any pull-request workflow to upload scan reports and maintain an idempotent PR comment:
 
 ```yaml
-- uses: zero8-root/provedead@v0.5.2
+- uses: zero8-root/provedead@v0.5.3
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'

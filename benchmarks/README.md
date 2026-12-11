@@ -40,3 +40,7 @@ node benchmarks/score-batch.mjs benchmarks/.runs/arm2-flash-runmanifest.json ben
 # Run harness unit tests (real git repos + worktrees + revert/block checks)
 node --test tests/provedead.test.mjs
 ```
+
+## Real-World Field Tests
+
+- **[louislam/uptime-kuma (`345293f`, 967 files)](./field-test-uptime-kuma.md):** Read-only zero-dep `FALLBACK` scan (no `node_modules`, no `knip`/`eslint`). Exposed 3 real bugs in `v0.5.2` (fixed & regression-tested in `v0.5.3`, reducing total noise by **-75%** from `138` → `35`), yielding `31/31` verified zero-external-reference exports (`MEDIUM`), `1/1` verified unused import (`server/settings.js:2`), `1` confirmed orphan file (`server/modules/ping/lib/ping-sys.js`), and `0` false `HIGH` auto-cuts.

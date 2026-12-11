@@ -23,6 +23,8 @@ argument-hint: "[scan|assisted|auto|diff|board]"
 
 ## Mode Shorthands (Arguments to `/provedead`)
 
+> **Fast Path (`/provedead board`):** Immediately run `node <path-to-this-skill>/scripts/provedead.mjs board`, print the returned `boardUrl` (`file:///...`) so the user can open it in one click if the terminal is sandboxed, and stop—do **not** scan the repo or read reference files.
+
 Respect any argument passed after `/provedead`:
 
 | Invocation | Level / Mode | Behavior |

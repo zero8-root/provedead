@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.5.2 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.5.3 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.5.2';
+const VERSION = '0.5.3';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -58,8 +58,8 @@ const PROTECTED_PATTERNS = [
   /(^|\/)\.github\/workflows\//i,
   /(^|\/)(Dockerfile(\.[^/]+)?|docker-compose[^/]*\.ya?ml|Makefile)$/i,
   /(^|\/)\.env(\.[^/]+)?$/i,
-  /(^|\/)(migrations?|alembic)\//i,
-  /(^|\/)prisma\/migrations\//i
+  /(^|\/)(?:[a-z0-9_-]*_)?migrations?\//i,
+  /(^|\/)alembic\//i
 ];
 
 const TRIVIAL_VERIFY_PATTERNS = [
@@ -1122,7 +1122,7 @@ const JS_TS_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'
 const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|svg|woff2?|ttf|eot|pdf|zip|tar|gz|mp4|mp3|wav|lockb)$/i;
 const SKIP_SCAN_DIR_RE = /(^|\/)(node_modules|\.git|dist|build|\.next|out|coverage|vendor|\.venv|venv|__pycache__|target)(\/|$)/i;
 const TEST_OR_CONFIG_FILE_RE =
-  /(^|\/)(tests?|__tests__|__snapshots__|fixtures?)\/|(\.(test|spec|d)\.[^/]+$)|(\.(config)\.[^/]+$)|(^|\/)(test_[^/]+\.py|[^/]+_test\.(py|go)|conftest\.py|\.eslintrc.*|eslint\.config\.[^/]+|knip\.[^/]+|vitest\.config\.[^/]+|jest\.config\.[^/]+)$/i;
+  /(^|\/)(tests?|__tests__|__snapshots__|fixtures?|(?:[a-z0-9_-]*_)?migrations?|alembic)\/|(\.(test|spec|d)\.[^/]+$)|(\.(config)\.[^/]+$)|(^|\/)(test_[^/]+\.py|[^/]+_test\.(py|go)|conftest\.py|\.[^/]+\.(?:js|cjs|mjs|ts)|knip\.[^/]+|knexfile\.[^/]+)$/i;
 
 function listTrackedFilesInDir(scanRoot) {
   try {
@@ -1139,8 +1139,184 @@ function listTrackedFilesInDir(scanRoot) {
   }
 }
 
+const REGEX_PREFIX_WORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'await',
+  'yield',
+  'new',
+  'else',
+  'do',
+  'instanceof'
+]);
+
 function stripJsComments(source) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  const len = source.length;
+  let out = '';
+  let i = 0;
+  let lastSig = '';
+  let lastWord = '';
+  const templateBraceDepths = [];
+
+  const canStartRegex = () => {
+    if (!lastSig) return true;
+    if ('(,=:[!&|?;{}+-*%^~<>'.includes(lastSig)) return true;
+    if (REGEX_PREFIX_WORDS.has(lastWord)) return true;
+    return false;
+  };
+
+  const scanTemplateBody = () => {
+    while (i < len) {
+      const ch = source[i];
+      if (ch === '\\' && i + 1 < len) {
+        out += ch + source[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        out += ch;
+        i += 1;
+        lastSig = '`';
+        lastWord = '';
+        return;
+      }
+      if (ch === '$' && source[i + 1] === '{') {
+        out += '${';
+        i += 2;
+        lastSig = '{';
+        lastWord = '';
+        templateBraceDepths.push(0);
+        return;
+      }
+      out += ch;
+      i += 1;
+    }
+  };
+
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    // Single- or double-quoted string literal
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = source[i];
+        if (c === '\\' && i + 1 < len) {
+          out += c + source[i + 1];
+          i += 2;
+          continue;
+        }
+        out += c;
+        i += 1;
+        if (c === quote || c === '\n') break;
+      }
+      lastSig = quote;
+      lastWord = '';
+      continue;
+    }
+
+    // Template literal
+    if (ch === '`') {
+      out += ch;
+      i += 1;
+      scanTemplateBody();
+      continue;
+    }
+
+    // Track braces inside template literal `${ ... }`
+    if (templateBraceDepths.length > 0) {
+      if (ch === '{') {
+        templateBraceDepths[templateBraceDepths.length - 1] += 1;
+      } else if (ch === '}') {
+        if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
+          templateBraceDepths.pop();
+          out += '}';
+          i += 1;
+          scanTemplateBody();
+          continue;
+        }
+        templateBraceDepths[templateBraceDepths.length - 1] -= 1;
+      }
+    }
+
+    // Line comment `// ...` (preserve newline)
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') i += 1;
+      continue;
+    }
+
+    // Block comment `/* ... */` (preserve newlines so line numbers remain exact)
+    if (ch === '/' && next === '*') {
+      out += ' ';
+      i += 2;
+      while (i < len) {
+        if (source[i] === '*' && source[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        if (source[i] === '\n') out += '\n';
+        i += 1;
+      }
+      continue;
+    }
+
+    // Regex literal `/.../flags`
+    if (ch === '/' && next && next !== '/' && next !== '*' && canStartRegex()) {
+      out += ch;
+      i += 1;
+      let inClass = false;
+      while (i < len) {
+        const c = source[i];
+        if (c === '\\' && i + 1 < len) {
+          out += c + source[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        out += c;
+        i += 1;
+        if (c === '/' && !inClass) break;
+        if (c === '\n') break;
+      }
+      lastSig = '/';
+      lastWord = '';
+      continue;
+    }
+
+    // Identifiers (for keyword regex-prefix detection)
+    if (/[A-Za-z_$]/.test(ch)) {
+      let word = ch;
+      i += 1;
+      while (i < len && /[A-Za-z0-9_$]/.test(source[i])) {
+        word += source[i];
+        i += 1;
+      }
+      out += word;
+      lastSig = word[word.length - 1];
+      lastWord = word;
+      continue;
+    }
+
+    out += ch;
+    if (!/\s/.test(ch)) {
+      lastSig = ch;
+      lastWord = '';
+    }
+    i += 1;
+  }
+
+  return out;
 }
 
 function escapeRegExp(s) {
