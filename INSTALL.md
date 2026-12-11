@@ -18,6 +18,21 @@ Or install only the core skill:
 npx skills add zero8-root/provedead --skill provedead
 ```
 
+### Update & Uninstall
+
+`provedead` never phones home or auto-updates in the background. Pull the latest version manually anytime:
+
+```bash
+# Update installed skills
+npx skills update
+# (or re-install globally: npx skills add zero8-root/provedead -g -y)
+
+# Remove all 3 skills
+npx skills remove provedead provedead-scan provedead-diff
+```
+
+Check your installed harness version anytime with `node .agents/skills/provedead/scripts/provedead.mjs --version`.
+
 ### Invocation by Agent
 
 Each agent binds the skill `name` from `SKILL.md` to its native trigger prefix automatically:

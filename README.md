@@ -29,6 +29,8 @@
 npx skills add zero8-root/provedead
 ```
 
+> **Update / Uninstall:** Run `npx skills update` (or re-run `npx skills add zero8-root/provedead`) to pull new releases; remove anytime with `npx skills remove provedead provedead-scan provedead-diff`. `provedead` never auto-updates or phones home in the background.
+
 Then just invoke a skill inside your repo—**no flags required** (`provedead` auto-detects `npm`/`pnpm`/`yarn`/`bun`, your verify command, and untracked build folder from `package.json`, `tsconfig.json`, `pyproject.toml`, `go.mod`, or `Cargo.toml`):
 
 | Skill | What It Does | Claude Code / Antigravity / Cursor | OpenAI Codex |
