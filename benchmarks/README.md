@@ -32,6 +32,10 @@ npm install --prefix benchmarks/fixture
 # Run Arm 1 (knip --fix default & fair knip.json + eslint --fix)
 node benchmarks/run-arm1.mjs
 
+# Optional: prepare and score an n=10 batch evaluation (reproduces results/phase1-flash-n10.json)
+node benchmarks/prep-batch.mjs 10 arm2-flash-run
+node benchmarks/score-batch.mjs benchmarks/.runs/arm2-flash-runmanifest.json benchmarks/results/custom-n10.json
+
 # Run harness unit tests (real git repos + worktrees + revert/block checks)
 node --test tests/provedead.test.mjs
 ```
