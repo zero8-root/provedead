@@ -71,7 +71,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.5');
+    assert.equal(ver.stdout, 'provedead 0.5.6');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1933,7 +1933,7 @@ test('board escapes HTML attribute quotes and distinguishes confidence-gate bloc
     const histPath = join(dir, 'history.jsonl');
     const outPath = join(dir, 'board.html');
     const sampleEntry = {
-      version: '0.5.5',
+      version: '0.5.6',
       finishedAt: '2026-12-11T00:00:00.000Z',
       startedAt: '2026-12-11T00:00:00.000Z',
       project: 'weird"proj<name>',

@@ -1,6 +1,6 @@
 {
   "name": "provedead",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Deterministic git and verification harness + Agent Skill for evidenced, reversible dead-code cleanup.",
   "private": true,
   "type": "module",

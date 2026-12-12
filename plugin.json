@@ -1,7 +1,7 @@
 {
   "name": "provedead",
   "displayName": "provedead",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Prove code is dead before you cut it. Zero-dependency git & verification harness + Agent Skills for evidenced, reversible dead-code cleanup.",
   "author": {
     "name": "zero8-root",
