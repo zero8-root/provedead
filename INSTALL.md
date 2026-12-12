@@ -170,7 +170,7 @@ Optional overrides on `init`: `--mode assisted|auto`, `--verify "<cmd>"`, `--cle
 Published on **[GitHub Marketplace](https://github.com/marketplace/actions/provedead-read-only-scan)**. Runs a read-only scan of your repository source/git tree (zero code edits), pins internal Actions by full commit SHA, uploads optional CI artifacts, and posts an idempotent PR comment (automatically skipping PR comments without failing CI on read-only fork or Dependabot tokens):
 
 ```yaml
-- uses: zero8-root/provedead@v0.5.7
+- uses: zero8-root/provedead@v0.5.8
   with:
     post-pr-comment: 'true'
     upload-artifact: 'true'
