@@ -24,7 +24,7 @@
     "deadDetectedHigh": 2
   },
   "excalidraw/fallback": {
-    "deadDetected": 3,
+    "deadDetected": 17,
     "deadDetectedHigh": 2
   }
 }

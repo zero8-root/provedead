@@ -9,9 +9,14 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 ## [Unreleased]
 
 ### Detection behavior changes
-- None.
+- None. `exports` wildcard matching now uses a linear-time matcher instead of a generated regex; a randomized equivalence test checks it returns the same answers as before.
+
+### Fixed
+- **ReDoS:** a crafted `package.json` `exports` pattern with many wildcards (for example `d*/*/*/*/*/*/*/*/*z`) against a deep path made the old `.+/.+/…` regex backtrack for over 30 seconds; the new matcher answers in under a millisecond.
 
 ### Added
+- The JS/TS lexer and the `package.json` entry matcher live in `skills/provedead/scripts/lib/` and have 28 unit and property tests (`npm run test:unit`), including seeded fuzzing that checks the lexer always keeps every newline and per-line length.
+- Accuracy corpus: every scan finding in excalidraw, fastify and express at the pinned commit is now audited and labeled (14 new dead and 54 new live labels). These labels are now covered by the safety and recall gates.
 - README and release notes show how to rebuild the release tarball from the tag (`git -c core.autocrlf=false archive …`); the result is byte-identical to the published asset (checked for v0.6.0 on Windows against the Linux-built tarball).
 
 ## [0.6.0] - 2026-12-12

@@ -6,9 +6,9 @@
   "recallPass": true,
   "totals": {
     "falseHigh": 0,
-    "deadLabels": 51,
-    "deadDetected": 49,
-    "liveLabels": 68,
+    "deadLabels": 65,
+    "deadDetected": 63,
+    "liveLabels": 122,
     "liveHigh": 0
   },
   "results": [
@@ -143,9 +143,9 @@
       "deadLabels": 3,
       "deadDetected": 3,
       "deadDetectedHigh": 2,
-      "liveLabels": 6,
+      "liveLabels": 14,
       "liveHigh": 0,
-      "liveFlaggedBelowHigh": 2,
+      "liveFlaggedBelowHigh": 10,
       "falseHigh": [],
       "missed": [],
       "missedExpectHigh": []
@@ -162,12 +162,12 @@
         "LOW": 2,
         "UNKNOWN": 0
       },
-      "deadLabels": 3,
-      "deadDetected": 3,
+      "deadLabels": 17,
+      "deadDetected": 17,
       "deadDetectedHigh": 2,
-      "liveLabels": 6,
+      "liveLabels": 52,
       "liveHigh": 0,
-      "liveFlaggedBelowHigh": 2,
+      "liveFlaggedBelowHigh": 48,
       "falseHigh": [],
       "missed": [],
       "missedExpectHigh": []

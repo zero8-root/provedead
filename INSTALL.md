@@ -118,7 +118,8 @@ Copy `skills/provedead/`, `skills/provedead-scan/`, `skills/provedead-diff/`, an
 │   ├── scripts/
 │   │   ├── provedead.mjs
 │   │   ├── board.mjs
-│   │   └── ci-report.mjs
+│   │   ├── ci-report.mjs
+│   │   └── lib/            (js-lexer.mjs, pkg-entries.mjs, text.mjs: required by provedead.mjs)
 │   └── references/
 │       ├── never-touch.md
 │       ├── lang-js-ts.md

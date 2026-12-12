@@ -245,7 +245,7 @@
       "kind": "git",
       "repo": "https://github.com/expressjs/express.git",
       "commit": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
-      "about": "CommonJS library (216 files); unlabeled: closed-world HIGH check + injection only",
+      "about": "CommonJS library (216 files). Audited 2026-12-12: the scan reports no findings at the pinned commit, so it checks the closed-world HIGH rule and the injected targets only.",
       "modes": [
         "fallback"
       ],
@@ -258,26 +258,340 @@
       "kind": "git",
       "repo": "https://github.com/fastify/fastify.git",
       "commit": "237b5e77cbffb1f1ff74a32ff03fe135cc6401a9",
-      "about": "CommonJS framework with plugin system (401 files); unlabeled: closed-world HIGH check + injection only",
+      "about": "CommonJS framework with plugin system (401 files). Audited 2026-12-12: every scan finding is a runnable example or benchmark script, so all are labeled live.",
       "modes": [
         "fallback"
       ],
       "inject": true,
       "dead": [],
-      "live": []
+      "live": [
+        {
+          "file": "examples/asyncawait.js",
+          "why": "runnable documented example"
+        },
+        {
+          "file": "examples/benchmark/hooks-benchmark-async-await.js",
+          "why": "manually run benchmark script"
+        },
+        {
+          "file": "examples/benchmark/hooks-benchmark.js",
+          "why": "manually run benchmark script"
+        },
+        {
+          "file": "examples/benchmark/webstream.js",
+          "why": "manually run benchmark script"
+        },
+        {
+          "file": "examples/route-prefix.js",
+          "why": "runnable documented example"
+        },
+        {
+          "file": "examples/shared-schema.js",
+          "why": "runnable documented example"
+        },
+        {
+          "file": "examples/simple-stream.js",
+          "why": "runnable documented example"
+        },
+        {
+          "file": "examples/use-plugin.js",
+          "why": "runnable documented example"
+        }
+      ]
     },
     {
       "id": "excalidraw",
       "kind": "git",
       "repo": "https://github.com/excalidraw/excalidraw.git",
       "commit": "0d9da45cd4662f75a024acaf31d35f4384b1df40",
-      "about": "TypeScript + React yarn-workspaces monorepo (1,465 files); unlabeled: closed-world HIGH check + injection only",
+      "about": "React monorepo (@excalidraw/* packages). Audited 2026-12-12: every scan finding at the pinned commit is labeled (whole-repo `git grep -w`, package exports, barrel re-exports, side-effect registration).",
       "modes": [
         "fallback"
       ],
       "inject": true,
-      "dead": [],
-      "live": []
+      "dead": [
+        {
+          "file": "packages/excalidraw/components/ButtonIconCycle.tsx"
+        },
+        {
+          "file": "packages/excalidraw/components/Paragraph.tsx"
+        },
+        {
+          "file": "packages/excalidraw/components/ButtonIconCycle.tsx",
+          "name": "ButtonIconCycle"
+        },
+        {
+          "file": "packages/excalidraw/components/Paragraph.tsx",
+          "name": "Paragraph"
+        },
+        {
+          "file": "packages/excalidraw/components/FontPicker/FontPicker.tsx",
+          "name": "isDefaultFont"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "StrokeStyleSolidIcon"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "MagicIconThin"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "OpenAIIcon"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "resizeIcon"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "chevronLeftIcon"
+        },
+        {
+          "file": "packages/excalidraw/data/blob.ts",
+          "name": "dataURLToFile"
+        },
+        {
+          "file": "packages/excalidraw/data/encode.ts",
+          "name": "base64ToArrayBuffer"
+        },
+        {
+          "file": "packages/excalidraw/clipboard.ts",
+          "name": "probablySupportsClipboardReadText"
+        },
+        {
+          "file": "packages/laser-pointer/src/math.ts",
+          "name": "getCircleAndPerpendicularLineIntersectionsAtPoint"
+        }
+      ],
+      "live": [
+        {
+          "file": "dev-docs/src/theme/MDXComponents.js",
+          "why": "Docusaurus theme swizzle (framework convention)"
+        },
+        {
+          "file": "scripts/buildDocs.js",
+          "why": "manually run build script"
+        },
+        {
+          "file": "scripts/buildWasm.js",
+          "why": "manually run build script (generates harfbuzz/woff2 wasm modules)"
+        },
+        {
+          "file": "examples/with-nextjs/src/app/layout.tsx",
+          "why": "Next.js App Router convention"
+        },
+        {
+          "file": "examples/with-nextjs/src/app/page.tsx",
+          "why": "Next.js App Router convention"
+        },
+        {
+          "file": "packages/excalidraw/actions/actionFrame.ts",
+          "name": "actionupdateFrameRendering",
+          "why": "register() side effect adds the action to the global actions list at import time"
+        },
+        {
+          "file": "packages/excalidraw/actions/actionLinearEditor.tsx",
+          "name": "actionTogglePolygon",
+          "why": "register() side effect adds the action to the global actions list at import time"
+        },
+        {
+          "file": "packages/excalidraw/actions/actionProperties.tsx",
+          "name": "actionChangeStrokeStyle",
+          "why": "register() side effect adds the action to the global actions list at import time"
+        },
+        {
+          "file": "packages/excalidraw/actions/actionProperties.tsx",
+          "name": "actionChangeArrowType",
+          "why": "register() side effect adds the action to the global actions list at import time"
+        },
+        {
+          "file": "packages/common/src/constants.ts",
+          "name": "supportsResizeObserver",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/constants.ts",
+          "name": "CANVAS_ONLY_ACTIONS",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/constants.ts",
+          "name": "TITLE_TIMEOUT",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "selectNode",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "removeSelection",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "isFullScreen",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "exitFullScreen",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "supportsEmoji",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "arrayToMapWithIndex",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/common/src/utils.ts",
+          "name": "setFeatureFlag",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/binding.ts",
+          "name": "getBindingSideMidPoint",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/bounds.ts",
+          "name": "getRectangleBoxAbsoluteCoords",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/bounds.ts",
+          "name": "getSelectionBoxShape",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/frame.ts",
+          "name": "getElementsIntersectingFrame",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/frame.ts",
+          "name": "groupsAreAtLeastIntersectingTheFrame",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/frame.ts",
+          "name": "groupsAreCompletelyOutOfFrame",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/geometricShapes.ts",
+          "name": "segmentIntersectRectangleElement",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/geometricShapes.ts",
+          "name": "ellipseFocusToCenter",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/geometricShapes.ts",
+          "name": "ellipseExtremes",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/groups.ts",
+          "name": "editGroupForSelectedElement",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/heading.ts",
+          "name": "headingIsVertical",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/textMeasurements.ts",
+          "name": "getMinCharWidth",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/visualdebug.ts",
+          "name": "debugDrawCubicBezier",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/visualdebug.ts",
+          "name": "debugDrawBounds",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/visualdebug.ts",
+          "name": "debugDrawPoints",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/visualdebug.ts",
+          "name": "debugCloseFrame",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/element/src/visualdebug.ts",
+          "name": "debugClear",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/angle.ts",
+          "name": "cartesian2Polar",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/curve.ts",
+          "name": "curveCatmullRomQuadraticApproxPoints",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/curve.ts",
+          "name": "offsetPointsForQuadraticBezier",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/point.ts",
+          "name": "pointRotateDegs",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/range.ts",
+          "name": "rangeInclusiveFromPair",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/range.ts",
+          "name": "rangeIncludesValue",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/rectangle.ts",
+          "name": "rectangleFromNumberSequence",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/rectangle.ts",
+          "name": "rectangleIntersectLineSegment",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/rectangle.ts",
+          "name": "rectangleIntersectRectangle",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/math/src/segment.ts",
+          "name": "lineSegmentRotate",
+          "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        }
+      ]
     }
   ]
 }
