@@ -2,7 +2,7 @@
 
 ## 1. Zero-Flag Read-Only Scan (`provedead scan`)
 
-Running `node skills/provedead/scripts/provedead.mjs scan` inside `benchmarks/fixture` (zero flags, zero files edited):
+Running `node skills/provedead/scripts/provedead.mjs scan` inside `benchmarks/fixture` (zero flags, zero files edited; captured from v0.4.x — v0.5+ also adds `Status:`, `Confidence: HIGH=...`, and `[HIGH · DEAD?]` / `[LOW · TRAP]` tags on every line):
 
 ```text
 PROVEDEAD SCAN (read-only) — fixture
@@ -58,6 +58,8 @@ Drop a `.provedead.json` in your repository root if you want custom settings wit
 ---
 
 ## 3. Verbatim End-to-End Receipt
+
+*(Captured verbatim from the `benchmarks/fixture` E2E run; v0.5+ also includes `mode: assisted` in the header and `[HIGH]`/`[MEDIUM]` confidence tags on each committed cut.)*
 
 ```text
 PROVEDEAD RECEIPT (branch: provedead/cut-20261210-171622)

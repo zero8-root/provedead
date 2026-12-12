@@ -31,7 +31,7 @@ Respect any argument passed after `/provedead`:
 | :--- | :--- | :--- |
 | `/provedead scan` *(or `/provedead-scan`)* | **Level 1 (`scan`)** | Strictly read-only. Run `provedead.mjs scan`, report triaged candidates & traps, exit without touching files or git. |
 | `/provedead` *(or `/provedead assisted`)* | **Level 2 (`assisted`, default)** | Scan first, present evidence + verify command, wait for user approval, then cut approved `HIGH`/`MEDIUM` items atomically. |
-| `/provedead auto` | **Level 3 (`auto`)** | Confirm the verify command first, run `provedead.mjs init --mode auto`, and cut **only `HIGH` confidence** items. Skip all `MEDIUM`, `LOW`, and `UNKNOWN` items (`provedead.mjs` mechanically refuses non-`HIGH` cuts in `auto` mode). |
+| `/provedead auto` | **Level 3 (`auto`)** | Confirm the verify command first, run `provedead.mjs init --mode auto`, and cut **only `HIGH` confidence** items. Skip all `MEDIUM`, `LOW`, and `UNKNOWN` items (`provedead.mjs` mechanically refuses non-`HIGH` cuts, runtime-dispatch paths, and framework-convention file deletions in `auto` mode). |
 | `/provedead diff` *(or `/provedead-diff`)* | **PR / Branch Diff** | Follow the sibling `provedead-diff` procedure: scope triage strictly to files touched in the current branch or working diff. |
 | `/provedead board` | **Local Audit UI** | Run `node <path-to-this-skill>/scripts/provedead.mjs board` to render/open the local `0V Audit Bench` (`~/.provedead/history.jsonl`). |
 

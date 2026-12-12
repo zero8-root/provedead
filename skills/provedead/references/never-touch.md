@@ -2,10 +2,11 @@
 
 ## 1. Paths Mechanically Locked by `scripts/provedead.mjs`
 The harness blocks and reverts any cut that modifies or deletes:
+- **Harness config:** `.provedead.json`
 - **Tests & snapshots:** `tests/**`, `test/**`, `__tests__/**`, `__snapshots__/**`, `*.test.*`, `*.spec.*`, `*.snap`, `test_*.py`, `*_test.py`, `conftest.py`, `*_test.go`
 - **Package manifests & lockfiles:** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`, `pyproject.toml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `go.mod`, `go.sum`, `Cargo.toml`, `Cargo.lock`
-- **Build, lint, framework & analyzer configs:** `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `biome.json*`, `vitest.config.*`, `jest.config.*`, `playwright.config.*`, `cypress.config.*`, `knip.*`, `.knip.json`, `next.config.*`, `vite.config.*`, `webpack.config.*`, `rollup.config.*`, `astro.config.*`, `nuxt.config.*`, `turbo.json`, `pytest.ini`, `mypy.ini`, `ruff.toml`, `.ruff.toml`, `scripts/clean-dist.*`
-- **CI, infra, secrets & schema migrations:** `.github/workflows/**`, `Dockerfile*`, `docker-compose*`, `Makefile`, `.env*`, `migrations/**`, `migration/**`, `alembic/**`, `prisma/migrations/**`
+- **Build, lint, framework & analyzer configs:** `tsconfig*.json`, `eslint.config.*`, `.eslintrc*`, `biome.json*`, `prettier.config.*`, `.prettierrc*`, `babel.config.*`, `.babelrc*`, `vitest.config.*`, `jest.config.*`, `playwright.config.*`, `cypress.config.*`, `knip.*`, `.knip.json`, `next.config.*`, `vite.config.*`, `webpack.config.*`, `rollup.config.*`, `astro.config.*`, `nuxt.config.*`, `svelte.config.*`, `remix.config.*`, `tailwind.config.*`, `postcss.config.*`, `drizzle.config.*`, `tsup.config.*`, `esbuild.config.*`, `turbo.json`, `pytest.ini`, `mypy.ini`, `ruff.toml`, `.ruff.toml`, `wrangler.toml`, `wrangler.json*`, `prisma/schema.prisma`, `scripts/clean-dist.*`
+- **CI, infra, secrets & schema migrations:** `.github/workflows/**`, `Dockerfile*`, `docker-compose*`, `Makefile`, `.env*`, `migrations/**`, `migration/**`, `*_migrations/**`, `alembic/**`, `prisma/migrations/**`
 - **Custom paths:** Any additional directories or files passed via `init --protect "<path>"`.
 
 ## 2. Runtime Blind Spots Static Analyzers Frequently Miss
@@ -20,5 +21,5 @@ Treat any candidate matching these patterns as **Keep (False Positive)** unless 
 7. **Unused-looking code with runtime semantics:**
    - **Arity-sensitive functions:** Express/Connect 4-argument error handlers `(err, req, res, next)` where `fn.length === 4` matters—prefix with `_next` if linting warns; **never delete the 4th parameter**.
    - **Side-effectful unused bindings:** `const created = await persistUser(email);` — dropping the whole statement removes the side effect. Remove only the unused binding (`await persistUser(email);`).
-8. **Dependencies referenced outside `src/`:** Packages used only by `scripts/`, config files, CI workflows, Dockerfiles, or declared as `peerDependencies`. Report unused dependencies as **Advisory Only** in v0.1.
+8. **Dependencies referenced outside `src/`:** Packages used only by `scripts/`, config files, CI workflows, Dockerfiles, or declared as `peerDependencies`. Report unused dependencies as **Advisory Only** (never auto-cut).
 9. **Meaningful comments:** Never auto-strip comments (`@ts-expect-error`, `@ts-ignore`, `eslint-disable*`, `/*#__PURE__*/`, `webpackChunkName`, JSDoc `@type`/`@param`, copyright/license headers).

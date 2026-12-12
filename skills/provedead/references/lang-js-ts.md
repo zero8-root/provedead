@@ -12,7 +12,7 @@
    - For unused parameters in middleware/callbacks, verify whether any caller inspects `fn.length`; prefer renaming `param` to `_param` (matching `argsIgnorePattern: '^_'`) rather than changing arity.
 
 ## Framework Convention Entrypoints (Keep Unless Route/Feature Is Intentionally Retired)
-- **Next.js App Router:** `page.*`, `layout.*`, `template.*`, `loading.*`, `error.*`, `global-error.*`, `not-found.*`, `route.*`, `default.*`, `middleware.*`, `proxy.*`, `instrumentation.*`, `sitemap.*`, `robots.*`, `manifest.*`, `opengraph-image.*`, plus special exports (`generateMetadata`, `generateStaticParams`, `revalidate`, `dynamic`, `runtime`, `'use server'` actions).
+- **Next.js App / Pages Router:** `page.*`, `layout.*`, `template.*`, `loading.*`, `error.*`, `global-error.*`, `not-found.*`, `route.*`, `default.*`, `middleware.*`, `proxy.*`, `instrumentation.*`, `sitemap.*`, `robots.*`, `manifest.*`, `icon.*`, `apple-icon.*`, `opengraph-image.*`, `twitter-image.*`, plus reserved exports (`metadata`, `generateMetadata`, `viewport`, `generateViewport`, `generateStaticParams`, `generateImageMetadata`, `generateSitemaps`, `revalidate`, `dynamic`, `dynamicParams`, `fetchCache`, `runtime`, `preferredRegion`, `maxDuration`, `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS`, `register`, `onRequestError`, `middleware`, `proxy`, `config`, `getServerSideProps`, `getStaticProps`, `getStaticPaths`, `'use server'` actions).
 - **Vite / Webpack / Node:** `vite.config.*`, `index.html` script targets, `import.meta.glob(...)`, `require.context(...)`, `scripts/*` invoked by `package.json` `scripts`.
 
 ## Build Cleanliness Check
