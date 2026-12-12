@@ -2704,3 +2704,110 @@ test('fallback scanner ignores code inside template literals, handles Storybook 
     safeRm(dir);
   }
 });
+
+test('package.json script globs never mark every file live, and cd/--prefix script paths keep their target files', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/features/billing'), { recursive: true });
+    mkdirSync(join(dir, 'server'), { recursive: true });
+    mkdirSync(join(dir, 'tools'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'glob-and-cwd',
+          type: 'module',
+          scripts: {
+            test: 'node tests/app.test.mjs',
+            lint: 'eslint src/**/*.ts "src/**/**/**/*.ts"',
+            start: 'cd server && node main.js',
+            gen: 'npm --prefix tools run x && node --cwd=tools gen.mjs'
+          }
+        },
+        null,
+        2
+      )
+    );
+    // Nested dead file must still be reported even though `eslint src/**/*.ts` globs over it
+    writeFileSync(join(dir, 'src/features/billing/orphan.ts'), 'export const orphanHelper = () => 1;\n');
+    // Live via `cd server && node main.js` — must NOT be a HIGH dead-file candidate
+    writeFileSync(join(dir, 'server/main.js'), 'console.log("server up");\n');
+    // Live via `--cwd=tools gen.mjs`
+    writeFileSync(join(dir, 'tools/gen.mjs'), 'console.log("gen");\n');
+    // Same basename outside the cd target stays dead
+    writeFileSync(join(dir, 'src/main.js'), 'export const notTheServer = 1;\n');
+
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add glob and cwd scripts'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const files = parsed.fileCandidates.map((c) => c.file);
+
+    assert.ok(files.includes('src/features/billing/orphan.ts'), `Script glob must not hide dead src/features/billing/orphan.ts: ${JSON.stringify(files)}`);
+    assert.ok(files.includes('src/main.js'), `cd server must not hide unrelated src/main.js: ${JSON.stringify(files)}`);
+    assert.ok(!files.includes('server/main.js'), `cd server && node main.js must keep server/main.js: ${JSON.stringify(files)}`);
+    assert.ok(!files.includes('tools/gen.mjs'), `--cwd=tools gen.mjs must keep tools/gen.mjs: ${JSON.stringify(files)}`);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('CJS module.exports with nested bodies lists every top-level key, and JSX apostrophes never hide same-line declarations', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, 'src/cjs.cjs'),
+      [
+        'module.exports = {',
+        '  liveHelper: () => { return 1; },',
+        '  nested: { inner: 1 },',
+        '  method() { return 2; },',
+        '  deadAfterNested: () => 3',
+        '};',
+        ''
+      ].join('\n')
+    );
+    writeFileSync(
+      join(dir, 'src/view.jsx'),
+      [
+        "const { add } = require('./live.mjs');",
+        'const deadJsxHelper = 1;',
+        "const Page = () => <p>Don't panic {add(1, 2)}</p>; module.exports = { Page, deadJsxHelper };",
+        ''
+      ].join('\n')
+    );
+    writeFileSync(
+      join(dir, 'src/use.mjs'),
+      "import { liveHelper } from './cjs.cjs';\nimport { Page } from './view.jsx';\nexport const run = () => [liveHelper(), Page];\n"
+    );
+    writeFileSync(
+      join(dir, 'tests/app.test.mjs'),
+      "import assert from 'node:assert/strict';\nimport { add } from '../src/live.mjs';\nimport { run } from '../src/use.mjs';\nassert.equal(add(2, 3), 5);\nvoid run;\n"
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add cjs and jsx'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const names = parsed.exportCandidates.map((e) => `${e.file}:${e.name}`);
+
+    // Key after a nested `{ ... }` value must still be collected (was cut off at the first `}`)
+    assert.ok(names.includes('src/cjs.cjs:deadAfterNested'), `deadAfterNested must be detected: ${JSON.stringify(names)}`);
+    // Shorthand method keys are collected by name (`method() {}` must not read as `method)`)
+    assert.ok(names.includes('src/cjs.cjs:method'), `Unused method key must be detected: ${JSON.stringify(names)}`);
+    // Nested object keys must never leak in as exports
+    assert.ok(!names.includes('src/cjs.cjs:inner'), `Nested key "inner" must not be an export: ${JSON.stringify(names)}`);
+    assert.ok(!names.includes('src/cjs.cjs:liveHelper'), `Imported liveHelper must not be flagged: ${JSON.stringify(names)}`);
+
+    // Apostrophe in JSX text must not mask `module.exports` later on the same line
+    const sameLine = parsed.exportCandidates.find((e) => e.file === 'src/view.jsx' && e.name === 'deadJsxHelper');
+    assert.ok(sameLine, `deadJsxHelper after JSX apostrophe must be detected: ${JSON.stringify(names)}`);
+    assert.equal(sameLine.line, 3);
+    assert.ok(!names.includes('src/view.jsx:Page'), `Imported Page must not be flagged: ${JSON.stringify(names)}`);
+  } finally {
+    safeRm(dir);
+  }
+});

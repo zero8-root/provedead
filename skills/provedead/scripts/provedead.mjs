@@ -23,7 +23,7 @@ import {
   writeFileSync
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const VERSION = '0.5.8';
@@ -1753,9 +1753,12 @@ function lexJsSource(source) {
     // Single- or double-quoted string literal (handles CRLF line continuations)
     if (ch === "'" || ch === '"') {
       const quote = ch;
+      const quoteStart = i;
+      const codeStart = code.length;
       out += ch;
       code += ch;
       i += 1;
+      let closed = false;
       while (i < len) {
         const c = source[i];
         if (c === '\\' && source[i + 1] === '\r' && source[i + 2] === '\n') {
@@ -1774,7 +1777,19 @@ function lexJsSource(source) {
         out += c;
         code += c === quote || c === '\n' ? c : ' ';
         i += 1;
-        if (c === quote || c === '\n') break;
+        if (c === quote) {
+          closed = true;
+          break;
+        }
+        if (c === '\n') break;
+      }
+      if (!closed) {
+        // A JS string cannot span a raw newline, so an unclosed quote is not a string at all
+        // (e.g. the apostrophe in JSX text `<p>Don't</p>`). Unmask that span in `codeOnly` so
+        // declarations later on the same line are still seen. Every source char maps to exactly
+        // one `code` char here, so lengths (and line numbers) stay identical. `stripped` keeps
+        // its previous behavior so reference lookups are unchanged.
+        code = code.slice(0, codeStart) + ' ' + source.slice(quoteStart + 1, i);
       }
       lastSig = quote;
       prevWord = lastWord;
@@ -1970,10 +1985,51 @@ function matchesComparablePattern(patternComparable, targetComparable) {
   if (!patternComparable || !targetComparable) return false;
   if (patternComparable === targetComparable) return true;
   if (patternComparable.includes('*')) {
-    const regexStr = `^${patternComparable.split('*').map(escapeRegExp).join('.+')}$`;
+    // Collapse runs of `*` (`**`, `**/*`) into one `.+` so adjacent wildcards cannot backtrack catastrophically.
+    const regexStr = `^${patternComparable.split(/\*+/).map(escapeRegExp).join('.+')}$`;
     return new RegExp(regexStr).test(targetComparable);
   }
   return false;
+}
+
+// Splits the body of an object literal (starting right after its `{`) into top-level entries.
+// Expects `codeOnly` text, where string/template/regex bodies are already masked, so only
+// real `{[(` / `)]}` brackets affect depth.
+function splitTopLevelObjectEntries(text, start) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '{' || ch === '[' || ch === '(') {
+      // Brackets never belong to a key: `method() {}` must read as `method`, not `method)`.
+      if (depth === 0) current += ' ';
+      depth += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']' || ch === ')') {
+      if (depth === 0) {
+        parts.push(current);
+        return parts;
+      }
+      depth -= 1;
+      continue;
+    }
+    if (ch === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    // Only depth-0 text matters: an entry's key always sits before any nested bracket.
+    if (depth === 0) current += ch;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function joinScriptCwd(cwd, dir) {
+  const next = posix.normalize(posix.join(cwd, String(dir).replace(/\\/g, '/')));
+  return next === '.' ? '' : next.replace(/\/$/, '');
 }
 
 function matchesPkgEntries(rel, entries) {
@@ -1991,16 +2047,41 @@ function matchesPkgEntries(rel, entries) {
   }
 
   for (const rawScript of scriptEntries) {
-    const tokens = rawScript
-      .split(/[\s'"`&|;()]+/)
-      .map((t) => t.replace(/^--[A-Za-z0-9_-]+=/, '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, ''))
-      .filter(Boolean);
-    for (const tok of tokens) {
-      // Only match script tokens that look like file paths (contain `/` or a JS/TS extension),
-      // so bare shell words like `node`, `test`, `build`, `dev` never hide `src/node.ts` or `src/build.ts`.
-      if (!tok.includes('/') && !PKG_EXT_RE.test(tok)) continue;
-      if (tok === normRel || tok.replace(PKG_EXT_RE, '') === relNoExt) return true;
-      if (matchesComparablePattern(normalizePkgComparable(tok), relComparable)) return true;
+    // Walk `a && cd dir && node x.js` segment by segment so `cd`/`--cwd` prefixes resolve relative paths.
+    let cwd = '';
+    for (const segment of rawScript.split(/&&|\|\||;|\|/)) {
+      const words = segment.split(/[\s'"`()]+/).filter(Boolean);
+      if (words[0] === 'cd' && words[1]) {
+        cwd = joinScriptCwd(cwd, words[1]);
+        continue;
+      }
+      // `--cwd`/`--prefix`/`-C` only apply to their own command; `cd` carries over to later segments.
+      let segCwd = cwd;
+      for (let w = 0; w < words.length; w += 1) {
+        const word = words[w];
+        if (/^(?:--cwd|--prefix|-C)$/.test(word) && words[w + 1]) {
+          segCwd = joinScriptCwd(cwd, words[w + 1]);
+          w += 1;
+          continue;
+        }
+        const cwdFlag = /^--(?:cwd|prefix)=(.+)$/.exec(word);
+        if (cwdFlag) {
+          segCwd = joinScriptCwd(cwd, cwdFlag[1]);
+          continue;
+        }
+        const tok = word.replace(/^--[A-Za-z0-9_-]+=/, '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+        if (!tok) continue;
+        // Only match script tokens that look like file paths (contain `/` or a JS/TS extension),
+        // so bare shell words like `node`, `test`, `build`, `dev` never hide `src/node.ts` or `src/build.ts`.
+        if (!tok.includes('/') && !PKG_EXT_RE.test(tok)) continue;
+        // Globs in scripts are lint/test/format targets (`eslint src/**/*.ts`), not entrypoints:
+        // treating them as patterns would mark every file live.
+        if (tok.includes('*')) continue;
+        // Inside `cd dir`/`--cwd dir`, the token only names a file under that directory.
+        const cand = segCwd ? posix.normalize(posix.join(segCwd, tok)) : tok;
+        if (cand === normRel || cand.replace(PKG_EXT_RE, '') === relNoExt) return true;
+        if (matchesComparablePattern(normalizePkgComparable(cand), relComparable)) return true;
+      }
     }
   }
   return false;
@@ -2265,7 +2346,9 @@ function scanJsBuiltIn(
   // inside template strings never triggers false findings, while keeping `stripped` for reference lookups.
   // Use `^[ \t]*` (not `^\s*`) so blank lines above a declaration never shift the reported line number.
   const exportDeclRe = /^[ \t]*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
-  const cjsExportsRe = /module\.exports\s*=\s*\{([\s\S]*?)\}/g;
+  // Matches only the opening `{`; the object body is walked with brace depth so nested
+  // `() => { ... }` / `{ a: { b } }` values never cut the key list short or leak inner keys.
+  const cjsExportsRe = /module\.exports\s*=\s*\{/g;
   const importNamedRe = /^[ \t]*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"][^'"]+['"]/gm;
   const reqNamedRe = /^[ \t]*const\s+\{([^}]+)\}\s*=\s*require\(['"][^'"]+['"]\)/gm;
   const localFnRe = /^(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm;
@@ -2285,8 +2368,11 @@ function scanJsBuiltIn(
     cjsExportsRe.lastIndex = 0;
     while ((m = cjsExportsRe.exec(codeOnly)) !== null) {
       const baseLine = lineNumberAt(codeOnly, m.index);
-      for (const part of m[1].split(',')) {
-        const key = part.trim().split(/[\s:]/)[0];
+      for (const part of splitTopLevelObjectEntries(codeOnly, m.index + m[0].length)) {
+        const key = part
+          .trim()
+          .replace(/^(?:async\s+|get\s+|set\s+|\*\s*)/, '')
+          .split(/[\s:(=]/)[0];
         if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)) {
           cjsExportedNames.add(key);
           if (!exportedSyms.has(key)) {
