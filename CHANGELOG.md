@@ -8,6 +8,12 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 
 ## [Unreleased]
 
+### Detection behavior changes
+- None.
+
+### Added
+- README and release notes show how to rebuild the release tarball from the tag (`git -c core.autocrlf=false archive …`); the result is byte-identical to the published asset (checked for v0.6.0 on Windows against the Linux-built tarball).
+
 ## [0.6.0] - 2026-12-12
 
 ### Detection behavior changes

@@ -91,6 +91,9 @@ jobs:
             echo "gh release download v${VERSION} -R ${REPO} -p 'provedead-*.tar.gz' -p SHA256SUMS"
             echo 'sha256sum -c SHA256SUMS'
             echo "gh attestation verify provedead-${VERSION}.tar.gz -R ${REPO}"
+            echo
+            echo '# Rebuild from the tag: byte-identical to the published tarball'
+            echo "git -c core.autocrlf=false archive --format=tar.gz --prefix=provedead-${VERSION}/ v${VERSION} | sha256sum"
             echo '```'
             echo
             echo 'Accuracy gate results for this release are attached to the workflow run (artifact `provedead-accuracy`).'

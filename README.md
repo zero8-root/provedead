@@ -374,6 +374,9 @@ Every release is built by [.github/workflows/release.yml](./.github/workflows/re
 gh release download v0.6.0 -R zero8-root/provedead -p 'provedead-*.tar.gz' -p SHA256SUMS
 sha256sum -c SHA256SUMS
 gh attestation verify provedead-0.6.0.tar.gz -R zero8-root/provedead
+
+# Rebuild it yourself from the tag: the output is byte-identical to the published tarball
+git -c core.autocrlf=false archive --format=tar.gz --prefix=provedead-0.6.0/ v0.6.0 | sha256sum
 ```
 
 What changed between versions, including every change to detection behavior, is in [CHANGELOG.md](./CHANGELOG.md).
