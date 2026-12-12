@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
   <a href="https://github.com/marketplace/actions/provedead-read-only-scan"><img alt="GitHub Marketplace" src="https://img.shields.io/badge/GitHub%20Marketplace-Action-10b981?style=flat-square&logo=githubactions&logoColor=white"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.6-0f172a?style=flat-square"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.5.7-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -223,7 +223,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.5.6
+      - uses: zero8-root/provedead@v0.5.7
         with:
           post-pr-comment: 'true' # automatically skipped (non-fatal) on read-only fork/Dependabot PRs
           upload-artifact: 'true'
@@ -267,7 +267,7 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `prettier*`, `babel*`, `vitest/jest/playwright/knip/next/vite/svelte/remix/tailwind/postcss/drizzle/tsup/esbuild` configs, `wrangler.*`, `prisma/schema.prisma` |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `*_migrations/`, `alembic/` |
 
-**Runtime safety & verification layer (`v0.5.6`):**
+**Runtime safety & verification layer (`v0.5.7`):**
 
 - **Deterministic Confidence Engine + Runtime-Dispatch Path Guardrail (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN`, attaches module import impact (`imports`/`importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json`. Files inside runtime/registry convention directories (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `tasks/`, `listeners/`, `routes/`, `controllers/`, `workers/`) are automatically capped at `MEDIUM` (`NEEDS_REVIEW`) so `--mode auto` can never auto-delete DB- or registry-loaded code.
 - **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` (including `scan --diff [base]`) is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH` and blocks runtime-dispatch paths or framework-convention file deletions even if `--confidence HIGH` is passed. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`).

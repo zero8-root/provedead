@@ -72,7 +72,7 @@ test('CLI exposes --help and --version cleanly', () => {
   try {
     const ver = runProvedead(['--version'], dir);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout, 'provedead 0.5.6');
+    assert.equal(ver.stdout, 'provedead 0.5.7');
 
     const help = runProvedead(['--help'], dir);
     assert.equal(help.status, 0);
@@ -1934,7 +1934,7 @@ test('board prevents stored XSS across string & numeric fields (verified via rea
     const histPath = join(dir, 'history.jsonl');
     const outPath = join(dir, 'board.html');
     const sampleEntry = {
-      version: '0.5.6',
+      version: '0.5.7',
       finishedAt: '2026-12-11T00:00:00.000Z',
       startedAt: '2026-12-11T00:00:00.000Z',
       project: 'weird"proj<name>',
