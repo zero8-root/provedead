@@ -38,51 +38,78 @@ outputs:
     value: ${{ steps.format.outputs.lint-findings }}
   report-path:
     description: 'Path to generated Markdown report'
-    value: ${{ runner.temp }}/provedead-scan-report.md
+    value: ${{ steps.scan.outputs.report-path }}
 
 runs:
   using: 'composite'
   steps:
     - name: Run provedead read-only source scan
+      id: scan
       shell: bash
       env:
         SCAN_DIR: ${{ inputs.working-directory }}
         ACTION_PATH: ${{ github.action_path }}
-        OUT_JSON: ${{ runner.temp }}/provedead-scan-report.json
+        RUNNER_TEMP_DIR: ${{ runner.temp }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
       run: |
+        SLUG=$(printf '%s' "$SCAN_DIR" | sed -E 's#^\./+##; s#/+$##; s#[^A-Za-z0-9._-]+#-#g; s#^-+##; s#-+$##')
+        if [ -z "$SLUG" ] || [ "$SLUG" = "." ]; then
+          ARTIFACT_NAME="provedead-scan-report"
+          MARKER_KEY=""
+          FILE_PREFIX="provedead-scan-${RUN_ID}-${RUN_ATTEMPT}"
+        else
+          ARTIFACT_NAME="provedead-scan-report-${SLUG}"
+          MARKER_KEY="$SCAN_DIR"
+          FILE_PREFIX="provedead-scan-${RUN_ID}-${RUN_ATTEMPT}-${SLUG}"
+        fi
+        OUT_JSON="${RUNNER_TEMP_DIR}/${FILE_PREFIX}.json"
+        OUT_MD="${RUNNER_TEMP_DIR}/${FILE_PREFIX}.md"
+        rm -f "$OUT_JSON" "$OUT_MD"
+        {
+          echo "artifact-name=${ARTIFACT_NAME}"
+          echo "marker-key=${MARKER_KEY}"
+          echo "json-path=${OUT_JSON}"
+          echo "report-path=${OUT_MD}"
+        } >> "$GITHUB_OUTPUT"
         cd "$SCAN_DIR"
-        node "$ACTION_PATH/skills/provedead/scripts/provedead.mjs" scan --json > "$OUT_JSON"
+        node "$ACTION_PATH/skills/provedead/scripts/provedead.mjs" scan --json --no-cache > "$OUT_JSON"
 
     - name: Format CI summary and PR report
       id: format
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        OUT_JSON: ${{ runner.temp }}/provedead-scan-report.json
-        OUT_MD: ${{ runner.temp }}/provedead-scan-report.md
+        OUT_JSON: ${{ steps.scan.outputs.json-path }}
+        OUT_MD: ${{ steps.scan.outputs.report-path }}
+        MARKER_KEY: ${{ steps.scan.outputs.marker-key }}
         FAIL_ON_DEAD: ${{ inputs.fail-on-dead }}
       run: |
         ARGS=(--input "$OUT_JSON" --out "$OUT_MD" --summary)
+        if [ -n "$MARKER_KEY" ]; then
+          ARGS+=(--marker-key "$MARKER_KEY")
+        fi
         if [ "$FAIL_ON_DEAD" = "true" ]; then
           ARGS+=(--fail-on-dead)
         fi
         node "$ACTION_PATH/skills/provedead/scripts/ci-report.mjs" "${ARGS[@]}"
 
     - name: Upload provedead scan artifacts
-      if: ${{ always() && inputs.upload-artifact == 'true' }}
+      if: ${{ always() && inputs.upload-artifact == 'true' && steps.scan.outputs.json-path != '' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: provedead-scan-report
+        name: ${{ steps.scan.outputs.artifact-name }}
         path: |
-          ${{ runner.temp }}/provedead-scan-report.json
-          ${{ runner.temp }}/provedead-scan-report.md
+          ${{ steps.scan.outputs.json-path }}
+          ${{ steps.scan.outputs.report-path }}
         if-no-files-found: ignore
 
     - name: Post or update PR comment
-      if: ${{ always() && github.event_name == 'pull_request' && inputs.post-pr-comment == 'true' }}
+      if: ${{ always() && github.event_name == 'pull_request' && inputs.post-pr-comment == 'true' && steps.scan.outputs.report-path != '' }}
       uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
       env:
-        OUT_MD: ${{ runner.temp }}/provedead-scan-report.md
+        OUT_MD: ${{ steps.scan.outputs.report-path }}
+        MARKER_KEY: ${{ steps.scan.outputs.marker-key }}
       with:
         script: |
           const fs = require('node:fs');
@@ -90,9 +117,8 @@ runs:
           const pr = context.payload.pull_request;
           const isForkPr = Boolean(
             pr &&
-            pr.head?.repo?.full_name &&
-            pr.base?.repo?.full_name &&
-            pr.head.repo.full_name !== pr.base.repo.full_name
+            (!pr.head?.repo?.full_name ||
+              (pr.base?.repo?.full_name && pr.head.repo.full_name !== pr.base.repo.full_name))
           );
           if (isForkPr && context.eventName === 'pull_request') {
             core.notice(
@@ -100,7 +126,9 @@ runs:
             );
             return;
           }
-          const marker = '<!-- provedead-pr-scan -->';
+          const rawKey = (process.env.MARKER_KEY || '').trim().replace(/^\.\/+/, '').replace(/\/+$/, '');
+          const slug = rawKey && rawKey !== '.' ? rawKey.replace(/[^A-Za-z0-9._/-]/g, '_').replace(/--+/g, '-') : '';
+          const marker = slug ? `<!-- provedead-pr-scan:${slug} -->` : '<!-- provedead-pr-scan -->';
           const body = fs.readFileSync(process.env.OUT_MD, 'utf8');
           const { owner, repo } = context.repo;
           const issue_number = context.issue.number;
@@ -111,7 +139,9 @@ runs:
               issue_number,
               per_page: 100
             });
-            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            const existing = comments.find(
+              (c) => c.user?.login === 'github-actions[bot]' && c.body && c.body.includes(marker)
+            );
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
             } else {
@@ -122,6 +152,12 @@ runs:
             if (err?.status === 403 || /resource not accessible by integration|forbidden/i.test(msg)) {
               core.warning(
                 `Skipping PR comment: GITHUB_TOKEN lacks pull-requests: write permission (${msg}). Scan results remain available in the job summary and workflow artifact.`
+              );
+              return;
+            }
+            if (err?.status === 422) {
+              core.warning(
+                `Skipping PR comment: GitHub rejected comment payload (${msg}). Scan results remain available in the job summary and workflow artifact.`
               );
               return;
             }

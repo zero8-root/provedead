@@ -6,29 +6,73 @@
  * safeguard inspector (spared traps, auto-reverts, blocked paths), and 1-click undo.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
+const BOARD_HELP = `provedead board — Local 0V Cut Audit Bench UI
+
+Usage:
+  node board.mjs [--input "<history.jsonl>"] [--out "<board.html>"] [--no-open]
+
+Flags:
+  --input <path>   Path to JSONL session history (default: ~/.provedead/history.jsonl)
+  --out <path>     Output HTML path (.html or .htm; default: ~/.provedead/board.html)
+  --no-open        Generate HTML without launching the default browser
+  -h, --help       Show this help message`;
+
+const BOOLEAN_FLAGS = new Set(['no-open', 'help']);
+const ALLOWED_FLAGS = new Set(['input', 'out', 'no-open', 'help']);
+
+function failBoard(msg, code = 2) {
+  console.error(`[provedead board] ERROR: ${msg}`);
+  process.exit(code);
+}
+
 function parseFlags(argv) {
   const flags = {};
+  const setFlag = (key, val) => {
+    if (!ALLOWED_FLAGS.has(key)) {
+      failBoard(`Unknown flag "--${key}". Run with --help for usage.`);
+    }
+    if (key in flags) {
+      failBoard(`Flag "--${key}" cannot be specified more than once.`);
+    }
+    flags[key] = val;
+  };
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
-    if (t.startsWith('--')) {
+    if (t === '-h' || t === '--help') {
+      flags.help = true;
+    } else if (t.startsWith('--')) {
       const body = t.slice(2);
       const eqIdx = body.indexOf('=');
       if (eqIdx !== -1) {
-        flags[body.slice(0, eqIdx)] = body.slice(eqIdx + 1);
+        const key = body.slice(0, eqIdx);
+        const rawVal = body.slice(eqIdx + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          const lower = rawVal.trim().toLowerCase();
+          if (lower === 'true' || lower === '1') setFlag(key, true);
+          else if (lower === 'false' || lower === '0') setFlag(key, false);
+          else failBoard(`Invalid boolean value "${rawVal}" for flag "--${key}".`);
+        } else {
+          if (!rawVal.trim()) failBoard(`Flag "--${key}" requires a non-empty value.`);
+          setFlag(key, rawVal);
+        }
+      } else if (BOOLEAN_FLAGS.has(body)) {
+        setFlag(body, true);
       } else {
         const next = argv[i + 1];
-        if (!next || next.startsWith('--')) flags[body] = true;
-        else {
-          flags[body] = next;
-          i += 1;
+        if (!next || !next.trim() || next.startsWith('--') || next === '-h') {
+          failBoard(`Flag "--${body}" requires a non-empty value.`);
         }
+        setFlag(body, next.trim());
+        i += 1;
       }
+    } else if (t.startsWith('-') && t.length > 1) {
+      failBoard(`Unknown short flag "${t}". Run with --help for usage.`);
     }
   }
   return flags;
@@ -42,13 +86,25 @@ function getHistoryPath(flags) {
 
 function loadHistory(historyPath) {
   if (!existsSync(historyPath)) return [];
+  let st;
+  try {
+    st = lstatSync(historyPath);
+  } catch (err) {
+    failBoard(`Cannot inspect history path "${historyPath}": ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!st.isFile()) {
+    failBoard(`History path "${historyPath}" is not a regular file.`);
+  }
   const raw = readFileSync(historyPath, 'utf8').trim();
   if (!raw) return [];
   const entries = [];
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
-      entries.push(JSON.parse(line));
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        entries.push(parsed);
+      }
     } catch {
       // skip malformed line
     }
@@ -483,8 +539,11 @@ function buildHtml(entries, historyPath) {
   </div>
 
 <script>
-const ENTRIES = ${safeJson}.sort((a, b) => new Date(b.finishedAt) - new Date(a.finishedAt));
-const state = { project: 'ALL', selectedIdx: 0 };
+const ALL_PROJECTS = '__PROVEDEAD_ALL__';
+const ENTRIES = ${safeJson}
+  .filter(e => e && typeof e === 'object' && !Array.isArray(e))
+  .sort((a, b) => (Date.parse(b.finishedAt) || 0) - (Date.parse(a.finishedAt) || 0));
+const state = { project: ALL_PROJECTS, selectedIdx: 0 };
 
 function esc(s) {
   return String(s ?? '')
@@ -495,14 +554,19 @@ function esc(s) {
     .replace(/'/g, '&#39;');
 }
 
+function safeNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
 function visibleSessions() {
-  return state.project === 'ALL' ? ENTRIES : ENTRIES.filter(e => e.project === state.project);
+  return state.project === ALL_PROJECTS ? ENTRIES : ENTRIES.filter(e => String(e.project ?? '') === state.project);
 }
 
 function initFilter() {
   const sel = document.getElementById('projFilter');
-  const projs = Array.from(new Set(ENTRIES.map(e => e.project))).sort();
-  sel.innerHTML = '<option value="ALL">All repositories (' + ENTRIES.length + ')</option>' +
+  const projs = Array.from(new Set(ENTRIES.map(e => String(e.project ?? '')))).sort();
+  sel.innerHTML = '<option value="' + ALL_PROJECTS + '">All repositories (' + ENTRIES.length + ')</option>' +
     projs.map(p => '<option value="' + esc(p) + '">' + esc(p) + '</option>').join('');
   sel.onchange = () => { state.project = sel.value; state.selectedIdx = 0; render(); };
 }
@@ -520,70 +584,77 @@ function render() {
   }
 
   const s = list[Math.min(state.selectedIdx, list.length - 1)];
-  const netCut = Math.max(0, -(s.loc?.net ?? 0));
-  const cutsCount = s.cutsCount ?? (s.cuts?.length ?? 0);
-  const revCount = s.revertedCount ?? (s.reverted?.length ?? 0);
-  const blkCount = s.blockedCount ?? (s.blocked?.length ?? 0);
-  const skipCount = s.skippedCount ?? (s.skipped?.length ?? 0);
+  const cutsArr = Array.isArray(s.cuts) ? s.cuts : [];
+  const revArr = Array.isArray(s.reverted) ? s.reverted : [];
+  const blkArr = Array.isArray(s.blocked) ? s.blocked : [];
+  const skipArr = Array.isArray(s.skipped) ? s.skipped : [];
+  const netCut = Math.max(0, -safeNum(s.loc?.net));
+  const locAdded = safeNum(s.loc?.added);
+  const locDeleted = safeNum(s.loc?.deleted);
+  const filesChanged = safeNum(s.loc?.filesChanged);
+  const cutsCount = s.cutsCount !== undefined ? safeNum(s.cutsCount) : cutsArr.length;
+  const revCount = s.revertedCount !== undefined ? safeNum(s.revertedCount) : revArr.length;
+  const blkCount = s.blockedCount !== undefined ? safeNum(s.blockedCount) : blkArr.length;
+  const skipCount = s.skippedCount !== undefined ? safeNum(s.skippedCount) : skipArr.length;
   const totalDecisions = Math.max(1, cutsCount + skipCount + revCount + blkCount);
 
-  const cutPct = (cutsCount / totalDecisions) * 100;
-  const keptPct = (skipCount / totalDecisions) * 100;
-  const revPct = ((revCount + blkCount) / totalDecisions) * 100;
+  const cutPct = Math.max(0, Math.min(100, (cutsCount / totalDecisions) * 100));
+  const keptPct = Math.max(0, Math.min(100, (skipCount / totalDecisions) * 100));
+  const revPct = Math.max(0, Math.min(100, ((revCount + blkCount) / totalDecisions) * 100));
 
-  const maxDel = Math.max(1, ...(s.cuts || []).map(c => c.loc?.deleted || 1));
+  const maxDel = Math.max(1, ...cutsArr.map(c => Math.max(1, safeNum(c?.loc?.deleted))));
 
   const stripHtml = list.length > 1 ? \`<div class="strip">\${list.map((item, i) => \`
     <button class="sess-chip \${i === state.selectedIdx ? 'active' : ''}" data-i="\${i}">
       <strong>\${esc(item.project)}</strong>
       <span class="mono">\${esc(item.cutBranch)}</span>
-      <span class="mono" style="color:var(--safe)">-\${Math.max(0, -(item.loc?.net ?? 0))} LOC</span>
+      <span class="mono" style="color:var(--safe)">-\${Math.max(0, -safeNum(item.loc?.net))} LOC</span>
     </button>
   \`).join('')}</div>\` : '';
 
-  const cutsHtml = (s.cuts || []).map(c => {
-    const del = c.loc?.deleted ?? 0;
-    const add = c.loc?.added ?? 0;
-    const w = Math.max(8, Math.round((del / maxDel) * 100));
+  const cutsHtml = cutsArr.map(c => {
+    const del = safeNum(c?.loc?.deleted);
+    const add = safeNum(c?.loc?.added);
+    const w = Math.max(8, Math.min(100, Math.round((del / maxDel) * 100)));
     return \`<div class="cut-item">
       <div class="rail"><div class="node"></div><div class="stem"></div></div>
       <div class="cut-card">
         <div class="cut-top">
-          <span class="cut-target mono">\${esc(c.target)}</span>
+          <span class="cut-target mono">\${esc(c?.target)}</span>
           <div class="cut-meta mono">
-            <span class="sha-tag">\${esc((c.sha || '').slice(0, 7))}</span>
+            <span class="sha-tag">\${esc(String(c?.sha || '').slice(0, 7))}</span>
             <span class="delta-add">+\${add}</span>
             <span class="delta-del">-\${del}</span>
           </div>
         </div>
-        <div class="cut-reason">\${esc(c.reason)}</div>
+        <div class="cut-reason">\${esc(c?.reason)}</div>
         <div class="diff-bar-wrap"><div class="diff-bar-fill" style="width:\${w}%"></div></div>
       </div>
     </div>\`;
   }).join('') || '<div style="padding:16px;color:var(--dim);font-size:12.5px">No cuts committed in this session.</div>';
 
   const revAndBlockHtml = [
-    ...(s.reverted || []).map(r => \`<div class="trap-card danger">
-      <div class="trap-head"><span class="trap-name mono">\${esc(r.target)}</span><span class="tag-danger mono">AUTO-REVERTED</span></div>
-      <div class="trap-reason">Verification exited with code \${esc(r.exitCode)}; hard-reverted to last safe commit.</div>
+    ...revArr.map(r => \`<div class="trap-card danger">
+      <div class="trap-head"><span class="trap-name mono">\${esc(r?.target)}</span><span class="tag-danger mono">AUTO-REVERTED</span></div>
+      <div class="trap-reason">Verification exited with code \${esc(r?.exitCode)}; hard-reverted to last safe commit.</div>
     </div>\`),
-    ...(s.blocked || []).map(b => {
-      const vs = b.violations || [];
+    ...blkArr.map(b => {
+      const vs = Array.isArray(b?.violations) ? b.violations.map(String) : [];
       const isGate = vs.some(v => /^(confidence|runtime-dispatch|framework-convention):/.test(v));
       const label = isGate ? 'Safety gate blocked' : 'Protected path touched';
       return \`<div class="trap-card danger">
-      <div class="trap-head"><span class="trap-name mono">\${esc(b.target)}</span><span class="tag-danger mono">BLOCKED</span></div>
+      <div class="trap-head"><span class="trap-name mono">\${esc(b?.target)}</span><span class="tag-danger mono">BLOCKED</span></div>
       <div class="trap-reason">\${label}: \${esc(vs.join(', '))}.</div>
     </div>\`;
     })
   ].join('');
 
-  const keptHtml = (s.skipped || []).map(k => \`<div class="trap-card">
-    <div class="trap-head"><span class="trap-name mono">\${esc(k.target)}</span><span class="tag-live mono">LIVE · KEPT</span></div>
-    <div class="trap-reason">\${esc(k.reason)}</div>
+  const keptHtml = skipArr.map(k => \`<div class="trap-card">
+    <div class="trap-head"><span class="trap-name mono">\${esc(k?.target)}</span><span class="tag-live mono">LIVE · KEPT</span></div>
+    <div class="trap-reason">\${esc(k?.reason)}</div>
   </div>\`).join('') || '<div style="color:var(--dim);font-size:12px">No false positives logged.</div>';
 
-  const undoText = (s.undoCommands || []).join('\\n');
+  const undoText = (Array.isArray(s.undoCommands) ? s.undoCommands : []).join('\\n');
 
   root.innerHTML = \`
     \${stripHtml}
@@ -593,7 +664,7 @@ function render() {
         <div class="cell-label">Active Session</div>
         <div style="font-size:18px;font-weight:700;margin-top:6px">\${esc(s.project)}</div>
         <div class="branch-line mono">
-          <span class="sha-tag">\${esc(s.baseBranch)} @ \${esc((s.baseSha || '').slice(0, 8))}</span>
+          <span class="sha-tag">\${esc(s.baseBranch)} @ \${esc(String(s.baseSha || '').slice(0, 8))}</span>
           <span style="color:var(--dim)">→</span>
           <span style="color:var(--safe)">\${esc(s.cutBranch)}</span>
         </div>
@@ -601,7 +672,7 @@ function render() {
       <div class="cell">
         <div class="cell-label">Net Dead Code Cut</div>
         <div class="cell-val mono" style="color:var(--safe)">-\${netCut} <span style="font-size:13px;font-weight:500">LOC</span></div>
-        <div class="cell-sub mono">+\${s.loc?.added ?? 0} / -\${s.loc?.deleted ?? 0} across \${s.loc?.filesChanged ?? 0} files</div>
+        <div class="cell-sub mono">+\${locAdded} / -\${locDeleted} across \${filesChanged} files</div>
       </div>
       <div class="cell">
         <div class="cell-label">Atomic Cuts</div>
@@ -629,7 +700,7 @@ function render() {
       <div class="ratio-legend mono">
         <span><i class="sq" style="background:var(--safe)"></i>\${cutsCount} evidenced cuts committed</span>
         <span><i class="sq" style="background:var(--live)"></i>\${skipCount} live false positives spared</span>
-        <span><i class="sq" style="background:var(--danger)"></i>\${revCount} auto-reverted · \${blkCount} protected blocks</span>
+        <span><i class="sq" style="background:var(--danger)"></i>\${revCount} auto-reverted · \${blkCount} safety-gate blocks</span>
       </div>
     </div>
 
@@ -707,11 +778,11 @@ function drawAuditCard() {
   ctx.font = '500 20px monospace';
   ctx.fillText((s?.project || 'repository') + '  ·  ' + (s?.cutBranch || ''), 68, 148);
 
-  const net = Math.max(0, -(s?.loc?.net ?? 0));
+  const net = Math.max(0, -safeNum(s?.loc?.net));
   const stats = [
     ['NET CUT', '-' + net + ' LOC', '#10b981'],
-    ['ATOMIC COMMITS', String(s?.cutsCount ?? 0), '#eef2f6'],
-    ['TRAPS SPARED', String(s?.skippedCount ?? 0), '#f59e0b'],
+    ['ATOMIC COMMITS', String(safeNum(s?.cutsCount)), '#eef2f6'],
+    ['TRAPS SPARED', String(safeNum(s?.skippedCount)), '#f59e0b'],
     ['VERIFY GATE', '100% PASS', '#10b981']
   ];
   stats.forEach(([lbl, val, col], i) => {
@@ -758,30 +829,36 @@ render();
 </html>`;
 }
 
-function tryOpenBrowser(filePath) {
+function tryOpenBrowser(filePath, boardUrl) {
   try {
     if (process.platform === 'win32') {
-      const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', filePath], {
+      const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', boardUrl || filePath], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true
       });
       child.on('error', () => {
         try {
-          spawn('explorer.exe', [filePath], {
+          const fallback = spawn('explorer.exe', [filePath], {
             detached: true,
             stdio: 'ignore',
             windowsHide: true
-          }).unref();
+          });
+          fallback.on('error', () => {});
+          fallback.unref();
         } catch {
           // non-fatal
         }
       });
       child.unref();
     } else if (process.platform === 'darwin') {
-      spawn('open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+      const child = spawn('open', [filePath], { detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
     } else {
-      spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' }).unref();
+      const child = spawn('xdg-open', [filePath], { detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
     }
   } catch {
     // non-fatal
@@ -789,12 +866,29 @@ function tryOpenBrowser(filePath) {
 }
 
 const flags = parseFlags(process.argv.slice(2));
-const historyPath = getHistoryPath(flags);
-const entries = loadHistory(historyPath);
+if (flags.help) {
+  console.log(BOARD_HELP);
+  process.exit(0);
+}
 
 const outPath = flags.out
   ? resolve(flags.out)
   : resolve(homedir(), '.provedead', 'board.html');
+const outExt = extname(outPath).toLowerCase();
+if (outExt !== '.html' && outExt !== '.htm') {
+  failBoard(`Refusing non-HTML --out path "${outPath}". Output path must end with .html or .htm.`);
+}
+try {
+  if (lstatSync(outPath).isSymbolicLink()) {
+    failBoard(`Refusing symlink --out path "${outPath}".`);
+  }
+} catch {
+  // file does not exist yet
+}
+
+const historyPath = getHistoryPath(flags);
+const entries = loadHistory(historyPath);
+
 const boardUrl = pathToFileURL(outPath).href;
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, buildHtml(entries, historyPath), 'utf8');
@@ -814,5 +908,5 @@ console.log(
 );
 
 if (!flags['no-open']) {
-  tryOpenBrowser(outPath);
+  tryOpenBrowser(outPath, boardUrl);
 }

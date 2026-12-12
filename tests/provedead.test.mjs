@@ -5,6 +5,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { renderMarkdownReport } from '../skills/provedead/scripts/ci-report.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1927,7 +1928,7 @@ test('parseFlags supports --key=value syntax and rejects unknown flags cleanly',
   }
 });
 
-test('board escapes HTML attribute quotes and distinguishes confidence-gate blocks from protected-path blocks', () => {
+test('board prevents stored XSS across string & numeric fields (verified via real JS execution), rejects .hta --out, handles --help, and survives null JSONL lines', () => {
   const { dir } = makeTempRepo();
   try {
     const histPath = join(dir, 'history.jsonl');
@@ -1943,26 +1944,74 @@ test('board escapes HTML attribute quotes and distinguishes confidence-gate bloc
       baseSha: '11111111',
       headSha: '11111111',
       verifyCmd: 'npm test',
-      loc: { added: 0, deleted: 0, net: 0, filesChanged: 0 },
-      cutsCount: 0,
+      loc: { added: '<svg onload=alert(2)>', deleted: 0, net: 0, filesChanged: '<img src=x onerror=alert(9)>' },
+      cutsCount: '<img src=x onerror=alert(1)>',
       revertedCount: 0,
       blockedCount: 1,
       skippedCount: 0,
-      cuts: [],
+      cuts: [
+        {
+          target: 'src/dead.mjs',
+          sha: '1234567',
+          reason: 'dead',
+          loc: { added: '<img src=x onerror=alert(3)>', deleted: 1 }
+        }
+      ],
       reverted: [],
       blocked: [{ target: 'src/webhooks/a.mjs', violations: ['confidence:MEDIUM'] }],
       skipped: [],
       undoCommands: ['git checkout main', 'git branch -D provedead/cut-20261211-000000']
     };
-    writeFileSync(histPath, `${JSON.stringify(sampleEntry)}\n`);
+    // Include a non-object JSONL line (`null`) which must be ignored without crashing render()
+    writeFileSync(histPath, `null\n${JSON.stringify(sampleEntry)}\n`);
 
     const res = runProvedead(['board', '--input', histPath, '--out', outPath, '--no-open'], dir);
     assert.equal(res.status, 0, res.stderr);
     const html = readFileSync(outPath, 'utf8');
-    // esc() must escape double quotes so option value attribute cannot be broken out of
-    assert.match(html, /&quot;/);
-    // Confidence-gate violations must not be mislabeled unconditionally as "Protected path touched"
-    assert.match(html, /Safety gate blocked|Confidence gate blocked/i);
+
+    // Actually execute the generated <script> inside node:vm with a minimal DOM mock (not static regex on source!)
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'Expected inline <script> in board.html');
+    const elements = new Map();
+    const makeEl = (id) => ({
+      id,
+      innerHTML: '',
+      value: 'ALL',
+      textContent: '',
+      classList: { toggle() {}, add() {}, remove() {} },
+      addEventListener() {},
+      querySelectorAll() { return []; },
+      getContext() { return null; }
+    });
+    for (const id of ['projFilter', 'content', 'themeBtn', 'exportBtn', 'dlBtn', 'cardModal', 'cardCanvas']) {
+      elements.set(id, makeEl(id));
+    }
+    const sandbox = {
+      document: {
+        getElementById: (id) => elements.get(id) ?? null,
+        documentElement: { classList: { toggle() {} } },
+        createElement: () => ({ click() {} })
+      },
+      navigator: {},
+      setTimeout: () => {}
+    };
+    vm.runInNewContext(scriptMatch[1], sandbox);
+
+    const filterHtml = elements.get('projFilter').innerHTML;
+    const contentHtml = elements.get('content').innerHTML;
+    assert.match(filterHtml, /value="weird&quot;proj&lt;name&gt;"/, 'Project option value attribute must escape quotes & tags');
+    assert.match(contentHtml, /Safety gate blocked: confidence:MEDIUM/, 'Rendered DOM must label confidence gate accurately');
+    assert.ok(!/<img\b|<svg\b/i.test(contentHtml), `Rendered DOM must not contain unescaped XSS tags: ${contentHtml}`);
+
+    // Reject non-HTML --out extensions (e.g. .hta Windows Script Host execution vector)
+    const badExt = runProvedead(['board', '--input', histPath, '--out', join(dir, 'evil.hta'), '--no-open'], dir);
+    assert.notEqual(badExt.status, 0, 'board must refuse non-.html --out extension');
+    assert.equal(existsSync(join(dir, 'evil.hta')), false);
+
+    // `provedead board --help` must show help without overwriting board.html or launching browser
+    const boardHelp = runProvedead(['board', '--help'], dir);
+    assert.equal(boardHelp.status, 0);
+    assert.match(boardHelp.stdout, /Usage:/i);
   } finally {
     safeRm(dir);
   }
@@ -1999,5 +2048,538 @@ test('scan --diff scopes findings to changed files while preserving repo-wide re
     assert.ok(!files.includes('src/new-used.mjs'), 'Referenced new file must not be flagged dead');
   } finally {
     safeRm(dir);
+  }
+});
+
+test('--clean refuses case-variant .GIT, case-variant tracked dirs (TESTS), files, and nested symlinks', () => {
+  const { dir } = makeTempRepo();
+  const outsideDir = mkdtempSync(join(tmpdir(), 'provedead-nested-out-'));
+  try {
+    const dotGit = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', '.GIT'], dir);
+    assert.notEqual(dotGit.status, 0, '--clean .GIT must be refused');
+    assert.equal(existsSync(join(dir, '.git', 'HEAD')), true, '.git directory must remain intact');
+
+    const dotGitSub = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', 'vendor/.git'], dir);
+    assert.notEqual(dotGitSub.status, 0, '--clean vendor/.git must be refused');
+
+    const trackedCase = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', 'TESTS'], dir);
+    assert.notEqual(trackedCase.status, 0, '--clean TESTS must be refused even on case-insensitive FS');
+    assert.equal(existsSync(join(dir, 'tests/app.test.mjs')), true, 'tests/app.test.mjs must remain intact');
+
+    const trackedFile = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', 'tests/app.test.mjs'], dir);
+    assert.notEqual(trackedFile.status, 0, '--clean on a file must be refused');
+
+    // Nested symlink inside untracked dist/ must also be refused
+    mkdirSync(join(dir, 'dist'), { recursive: true });
+    let linkOk = false;
+    try {
+      symlinkSync(outsideDir, join(dir, 'dist/sub-link'), process.platform === 'win32' ? 'junction' : 'dir');
+      linkOk = true;
+    } catch {
+      // restricted Windows sandbox
+    }
+    if (linkOk) {
+      const nestedLink = runProvedead(['init', '--verify', 'node tests/app.test.mjs', '--clean', 'dist'], dir);
+      assert.notEqual(nestedLink.status, 0, 'Nested symlink inside --clean dir must be refused');
+      assert.match(nestedLink.stderr, /symlink/i);
+    }
+  } finally {
+    safeRm(dir);
+    safeRm(outsideDir);
+  }
+});
+
+test('repeated or valueless --confidence / --mode / --timeout flags are rejected instead of bypassing safety gates', () => {
+  const { dir } = makeTempRepo();
+  try {
+    // Repeated --mode auto --mode auto must NOT silently downgrade to assisted
+    const dupMode = runProvedead(['init', '--mode', 'auto', '--mode', 'auto', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.notEqual(dupMode.status, 0, 'Duplicate --mode must be rejected');
+
+    // Bare valueless --timeout or invalid --timeout abc must be rejected (not 1s or 300s)
+    const bareTimeout = runProvedead(['init', '--timeout', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.notEqual(bareTimeout.status, 0, 'Valueless --timeout must be rejected');
+    const badTimeout = runProvedead(['init', '--timeout', 'abc', '--verify', 'node tests/app.test.mjs'], dir);
+    assert.notEqual(badTimeout.status, 0, 'Non-numeric --timeout must be rejected');
+
+    // Init cleanly in assisted mode, then try bypassing LOW block via repeated or bare --confidence
+    assert.equal(runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+
+    rmSync(join(dir, 'src/dead.mjs'));
+    const dupLow = runProvedead(
+      ['commit-cut', '--confidence', 'LOW', '--confidence', 'LOW', '--reason', 'bypass attempt'],
+      dir
+    );
+    assert.notEqual(dupLow.status, 0, 'Repeated --confidence LOW must NOT commit');
+    assert.equal(existsSync(join(dir, 'src/dead.mjs')), false, 'Rejected flag error should not silently commit');
+
+    const bareConf = runProvedead(['commit-cut', '--confidence', '--reason', 'bare confidence'], dir);
+    assert.notEqual(bareConf.status, 0, 'Bare valueless --confidence must be rejected');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('built-in fallback scanner respects barrel index.ts imports, 1-char stems, and $-prefixed identifiers without false dead hits', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/utils'), { recursive: true });
+    writeFileSync(
+      join(dir, 'src/live.mjs'),
+      "import { greet } from './utils';\nimport { fa } from './a';\nimport { $api } from './dollar.mjs';\nexport const add = (a, b) => (greet() && fa() && $api() ? a + b : 0);\n"
+    );
+    writeFileSync(
+      join(dir, 'src/utils/index.mjs'),
+      "import { fmt } from './helper.mjs';\nexport function greet() { return fmt('hi'); }\n"
+    );
+    writeFileSync(
+      join(dir, 'src/utils/helper.mjs'),
+      "import { greet } from './index.mjs';\nexport function fmt(s) { return greet ? s : ''; }\n"
+    );
+    writeFileSync(join(dir, 'src/a.mjs'), 'export function fa() { return 1; }\n');
+    writeFileSync(join(dir, 'src/dollar.mjs'), 'function $internal() { return 1; }\nexport function $api() { return $internal(); }\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add barrel cycle, 1-char stem, and dollar identifiers'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const flaggedFiles = parsed.fileCandidates.map((c) => c.file);
+    assert.ok(!flaggedFiles.includes('src/utils/index.mjs'), `Live barrel index.mjs must not be flagged dead: ${flaggedFiles.join(', ')}`);
+    assert.ok(!flaggedFiles.includes('src/utils/helper.mjs'), `Live barrel cycle helper.mjs must not be flagged dead: ${flaggedFiles.join(', ')}`);
+    assert.ok(!flaggedFiles.includes('src/a.mjs'), `Live 1-char stem a.mjs must not be flagged dead: ${flaggedFiles.join(', ')}`);
+    assert.ok(!parsed.exportCandidates.some((e) => e.name === '$api'), 'Live $api export must not be flagged unused');
+    assert.ok(!parsed.lintFindings.some((l) => l.message.includes('$api') || l.message.includes('$internal')), 'Live $-identifiers must not be flagged unused');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('scan detects empty-stdout analyzer crashes (eslint exit 2) and falls back honestly instead of claiming Status OK', () => {
+  const { dir } = makeTempRepo();
+  try {
+    const binDir = join(dir, 'node_modules', '.bin');
+    mkdirSync(binDir, { recursive: true });
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, 'eslint.cmd'), '@echo off\r\necho Oops! Something went wrong! 1>&2\r\nexit /b 2\r\n');
+    } else {
+      const sh = join(binDir, 'eslint');
+      writeFileSync(sh, '#!/bin/sh\necho "Oops! Something went wrong!" >&2\nexit 2\n');
+      chmodSync(sh, 0o755);
+    }
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    assert.equal(parsed.analyzers.eslint.error, true, 'ESLint exit 2 with empty stdout must be marked error');
+    assert.equal(parsed.scanStatus, 'fallback', 'Must fall back to builtin instead of reporting ok');
+    assert.ok(parsed.fileCandidates.some((c) => c.file === 'src/dead.mjs'), 'Fallback must still find src/dead.mjs');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('stripJsComments handles JSX self-closing tags after braces, regex after if (...), obj.in / 2, and CRLF strings', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(join(dir, 'src/still-dead.mjs'), 'export const stillDead = () => 0;\n');
+    writeFileSync(
+      join(dir, 'src/jsx-and-regex.tsx'),
+      [
+        "import { add } from './live.mjs';",
+        'export const Comp = (props: any) => <Widget a={props.x} />; // import "./still-dead.mjs"',
+        'export function check(x: boolean, s: string, obj: any) {',
+        '  const ratio = obj.in / 2; /* import "./still-dead.mjs" */',
+        '  const winStr = "hello \\\r\nworld // keep";',
+        '  if (x) /[/*]/.test(s);',
+        '  return { ratio, winStr, total: add(1, 2) };',
+        '}',
+        'export function liveAfterRegex() { return check(true, "a", { in: 4 }); }',
+        ''
+      ].join('\n')
+    );
+    writeFileSync(
+      join(dir, 'src/live.mjs'),
+      "import { Comp, liveAfterRegex } from './jsx-and-regex.tsx';\nexport const add = (a, b) => (Comp && liveAfterRegex ? a + b : 0);\n"
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add jsx self-closing and regex edge cases'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+
+    // Commented-out import after `<Widget a={props.x} />` and `obj.in / 2` must be stripped -> still-dead.mjs stays dead
+    assert.ok(
+      parsed.fileCandidates.some((c) => c.file === 'src/still-dead.mjs'),
+      'Commented import after JSX self-closing tag / obj.in must not hide src/still-dead.mjs'
+    );
+    // `if (x) /[/*]/.test(s)` must NOT swallow `add` usage or `liveAfterRegex` to EOF
+    const badLint = parsed.lintFindings.filter((l) => l.file === 'src/jsx-and-regex.tsx');
+    assert.equal(badLint.length, 0, `Expected 0 false unused imports after regex, got: ${JSON.stringify(badLint)}`);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('--files check runs before auto/confidence rollback and monorepo CLI --protect / --clean / --files resolve relative to projectRoot', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/plugins'), { recursive: true });
+    writeFileSync(join(dir, 'src/plugins/wip.mjs'), 'export const wip = () => 1;\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add plugin wip'], dir);
+
+    // Part A: --files must refuse out-of-scope edits BEFORE auto-mode rollback discards them
+    assert.equal(runProvedead(['init', '--mode', 'auto', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+    rmSync(join(dir, 'src/dead.mjs'));
+    writeFileSync(join(dir, 'src/plugins/wip.mjs'), 'export const wip = () => 999;\n');
+    const outOfScope = runProvedead(
+      ['commit-cut', '--files', 'src/dead.mjs', '--confidence', 'HIGH', '--reason', 'only dead'],
+      dir
+    );
+    assert.equal(outOfScope.status, 1);
+    assert.match(outOfScope.stderr, /Out-of-scope/i);
+    assert.match(readFileSync(join(dir, 'src/plugins/wip.mjs'), 'utf8'), /999/, 'Unrelated out-of-scope edit must NOT be reverted');
+    assert.equal(runProvedead(['abort'], dir).status, 0);
+
+    // Part B: Monorepo subpackage CLI --protect / --clean / --files resolve relative to projectRoot
+    const pkgDir = join(dir, 'packages/web');
+    mkdirSync(join(pkgDir, 'src/billing'), { recursive: true });
+    mkdirSync(join(pkgDir, 'tests'), { recursive: true });
+    writeFileSync(join(dir, '.gitignore'), 'dist/\npackages/web/dist/\n');
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({ name: 'web', type: 'module', scripts: { test: 'node tests/web.test.mjs' } }, null, 2)
+    );
+    writeFileSync(join(pkgDir, 'src/billing/charge.mjs'), 'export const charge = () => true;\n');
+    writeFileSync(join(pkgDir, 'src/orphan.mjs'), 'export const orphan = () => 0;\n');
+    writeFileSync(join(pkgDir, 'tests/web.test.mjs'), 'process.exit(0);\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add monorepo pkg'], dir);
+
+    const initMono = runProvedead(['init', '--protect', 'src/billing', '--clean', 'dist'], pkgDir);
+    assert.equal(initMono.status, 0, initMono.stderr);
+    const initJson = JSON.parse(initMono.stdout);
+    assert.deepEqual(initJson.cleanDirs, ['packages/web/dist']);
+    assert.ok(initJson.extraProtects.includes('packages/web/src/billing'));
+
+    rmSync(join(pkgDir, 'src/billing/charge.mjs'));
+    const blocked = runProvedead(['commit-cut', '--reason', 'try delete protected billing'], pkgDir);
+    assert.equal(blocked.status, 2, 'Monorepo --protect src/billing must block packages/web/src/billing/charge.mjs');
+    assert.equal(existsSync(join(pkgDir, 'src/billing/charge.mjs')), true);
+
+    rmSync(join(pkgDir, 'src/orphan.mjs'));
+    const scopedCut = runProvedead(['commit-cut', '--files', 'src/orphan.mjs', '--reason', 'scoped monorepo cut'], pkgDir);
+    assert.equal(scopedCut.status, 0, scopedCut.stderr);
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('confidence & trap precision: arr[i + 1] does not demote exports, plain error.ts is not Next.js, ./plugins/${x} does not trap src/dead.ts, and knip.config.ts/.envrc/Dockerfile-prod are locked', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/utils'), { recursive: true });
+    mkdirSync(join(dir, 'src/plugins'), { recursive: true });
+    writeFileSync(
+      join(dir, 'src/live.mjs'),
+      "export const add = (a, b) => { const arr = [a, b]; return arr[0] + arr[0 + 1]; };\nexport const load = (name) => import(`./plugins/${name}.mjs`);\n"
+    );
+    writeFileSync(join(dir, 'src/utils/error.ts'), 'export const deadErrorHelper = () => "err";\n');
+    writeFileSync(join(dir, 'src/plugins/p1.mjs'), 'export const p1 = 1;\n');
+    writeFileSync(join(dir, 'knip.config.ts'), 'export default {};\n');
+    writeFileSync(join(dir, '.envrc'), 'export FOO=1\n');
+    writeFileSync(join(dir, 'Dockerfile-prod'), 'FROM node:22\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add precision fixtures'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+
+    // 1. arr[0 + 1] must NOT trigger dynamicLookup hint on exports
+    const deadExp = parsed.exportCandidates.find((e) => e.file === 'src/dead.mjs');
+    assert.ok(deadExp, 'Expected src/dead.mjs export candidate');
+    assert.ok(!deadExp.hints.some((h) => /bracket property/i.test(h)), `arr[0 + 1] must not trigger dynamic lookup: ${deadExp.hints.join('; ')}`);
+
+    // 2. import(`./plugins/${name}.mjs`) in src/live.mjs must trap src/plugins/p1.mjs, NOT src/dead.mjs
+    const deadFile = parsed.fileCandidates.find((c) => c.file === 'src/dead.mjs');
+    assert.equal(deadFile?.classification, 'candidate-dead', `src/dead.mjs must not be false-trapped by ./plugins/ template: ${JSON.stringify(deadFile)}`);
+    const pluginFile = parsed.fileCandidates.find((c) => c.file === 'src/plugins/p1.mjs');
+    assert.equal(pluginFile?.classification, 'likely-trap', 'src/plugins/p1.mjs must be trapped by ./plugins/${name}');
+
+    // 3. src/utils/error.ts outside app/ must NOT be misclassified as Next.js App Router trap
+    const errFile = parsed.fileCandidates.find((c) => c.file === 'src/utils/error.ts');
+    assert.equal(errFile?.classification, 'candidate-dead', `src/utils/error.ts should not be tagged Next.js trap: ${JSON.stringify(errFile)}`);
+
+    // 4. knip.config.ts, .envrc, Dockerfile-prod must be mechanically protected
+    assert.equal(runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+    for (const rel of ['knip.config.ts', '.envrc', 'Dockerfile-prod']) {
+      rmSync(join(dir, rel));
+      const res = runProvedead(['commit-cut', '--reason', `delete ${rel}`], dir);
+      assert.equal(res.status, 2, `Expected ${rel} to be mechanically protected`);
+      assert.equal(existsSync(join(dir, rel)), true);
+    }
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('ci-report --fail-on-dead supports Python/Go/Rust, respects =false, escapes HTML/backticks, and avoids contradictory empty banner', () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'provedead-cirep-'));
+  try {
+    const script = resolve(__dirname, '../skills/provedead/scripts/ci-report.mjs');
+    const pyJson = join(baseDir, 'py-scan.json');
+    writeFileSync(
+      pyJson,
+      JSON.stringify({
+        ecosystem: 'python',
+        scanStatus: 'ok',
+        summary: { candidateDeadFiles: 0, likelyTrapFiles: 0, exportCandidates: 1, lintFindings: 0 },
+        fileCandidates: [],
+        exportCandidates: [{ file: 'app/unused.py', line: 10, name: 'dead_fn', confidence: 'HIGH', hints: [] }],
+        lintFindings: []
+      })
+    );
+
+    const failPy = spawnSync(process.execPath, [script, '--input', pyJson, '--fail-on-dead'], { encoding: 'utf8' });
+    assert.equal(failPy.status, 1, 'Python dead exportCandidates must trigger --fail-on-dead');
+
+    const explicitFalse = spawnSync(process.execPath, [script, '--input', pyJson, '--fail-on-dead=false'], { encoding: 'utf8' });
+    assert.equal(explicitFalse.status, 0, '--fail-on-dead=false must NOT fail');
+
+    const md = renderMarkdownReport({
+      ecosystem: 'js-ts',
+      scanStatus: 'fallback',
+      summary: { candidateDeadFiles: 0, likelyTrapFiles: 0, exportCandidates: 0, lintFindings: 0 },
+      fileCandidates: [
+        {
+          file: 'src/maybe.ts',
+          classification: 'needs-review',
+          confidence: 'UNKNOWN',
+          hints: ['Caller `src/app.ts` <img src=x> uses import.meta.glob']
+        }
+      ],
+      exportCandidates: [],
+      lintFindings: []
+    });
+    assert.ok(!/No dead-code candidates detected/i.test(md), 'Must not print empty banner when needs-review rows exist');
+    assert.ok(!/<img\b/i.test(md), 'Must escape HTML tags inside markdown report cells');
+  } finally {
+    safeRm(baseDir);
+  }
+});
+
+test('safeRevertTo backs up staged new files (A ), scan cache honors flag changes & --no-cache, and readJsonSafe strips UTF-8 BOM', () => {
+  const { dir } = makeTempRepo();
+  try {
+    // 1. UTF-8 BOM in package.json must still detect js-ts ecosystem
+    const pkgText = readFileSync(join(dir, 'package.json'), 'utf8');
+    writeFileSync(join(dir, 'package.json'), `\uFEFF${pkgText}`, 'utf8');
+    git(['add', 'package.json'], dir);
+    git(['commit', '-m', 'add UTF-8 BOM to package.json'], dir);
+
+    const bomScan = runProvedead(['scan', '--json', '--timeout', '30'], dir);
+    assert.equal(bomScan.status, 0, bomScan.stderr);
+    const bomJson = JSON.parse(bomScan.stdout);
+    assert.equal(bomJson.ecosystem, 'js-ts');
+    assert.equal(bomJson.detected.timeoutSec, 30);
+
+    // 2. Changing --timeout must NOT hit stale cache
+    const changedFlag = runProvedead(['scan', '--json', '--timeout', '99'], dir);
+    assert.equal(changedFlag.status, 0, changedFlag.stderr);
+    const changedJson = JSON.parse(changedFlag.stdout);
+    assert.equal(changedJson.cached, false, 'Different --timeout must invalidate scan cache');
+    assert.equal(changedJson.detected.timeoutSec, 99);
+
+    // 3. Staged new file (`git add`) must be backed up safely on rollback instead of permanently deleted
+    assert.equal(runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+    writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a - b;\n');
+    writeFileSync(join(dir, 'src/brand-new-wip.txt'), 'precious staged wip\n');
+    git(['add', 'src/brand-new-wip.txt'], dir);
+    const rev = runProvedead(['commit-cut', '--reason', 'break live while staged wip exists'], dir);
+    assert.equal(rev.status, 3);
+    const revJson = JSON.parse(rev.stdout);
+    assert.ok(revJson.backupDir, 'Staged new file must be backed up before git reset --hard');
+    assert.ok(revJson.backedUpUntracked.includes('src/brand-new-wip.txt'));
+    assert.equal(readFileSync(join(revJson.backupDir, 'src/brand-new-wip.txt'), 'utf8'), 'precious staged wip\n');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('scan works cleanly with valid JSON local knip and eslint binaries, filters protected & monorepo --protect paths', () => {
+  const { dir } = makeTempRepo();
+  try {
+    const pkgDir = join(dir, 'packages/web');
+    mkdirSync(join(pkgDir, 'src/billing'), { recursive: true });
+    mkdirSync(join(pkgDir, 'tests'), { recursive: true });
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({ name: 'web', type: 'module', scripts: { test: 'node tests/web.test.mjs' } }, null, 2)
+    );
+    writeFileSync(join(pkgDir, 'src/live.mjs'), 'export const ok = () => 1;\n');
+    writeFileSync(join(pkgDir, 'src/dead.mjs'), 'export const dead = () => 0;\n');
+    writeFileSync(join(pkgDir, 'src/billing/secret.mjs'), 'export const bill = () => 99;\n');
+    writeFileSync(join(pkgDir, 'tests/web.test.mjs'), 'process.exit(0);\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add monorepo pkg for stubbed knip/eslint'], dir);
+
+    // Install stubbed working local knip & eslint inside repo root node_modules/.bin
+    const binDir = join(dir, 'node_modules', '.bin');
+    mkdirSync(binDir, { recursive: true });
+    const knipJs = join(binDir, 'knip-stub.mjs');
+    const eslintJs = join(binDir, 'eslint-stub.mjs');
+    writeFileSync(
+      knipJs,
+      `console.log(JSON.stringify({
+        files: ['src/dead.mjs', 'tests/web.test.mjs', 'src/billing/secret.mjs'],
+        issues: [{ file: 'src/live.mjs', exports: [{ name: 'ok', line: 1 }] }]
+      }));\n`
+    );
+    writeFileSync(
+      eslintJs,
+      `import { resolve } from 'node:path';
+      console.log(JSON.stringify([
+        { filePath: resolve(process.cwd(), 'src/live.mjs'), messages: [{ ruleId: 'no-unused-vars', line: 1, message: "'tmp' is assigned a value but never used." }] },
+        { filePath: resolve(process.cwd(), 'src/billing/secret.mjs'), messages: [{ ruleId: 'no-unused-vars', line: 1, message: "'billTmp' is unused." }] }
+      ]));\n`
+    );
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, 'knip.cmd'), `@echo off\r\n"${process.execPath}" "${knipJs}"\r\n`);
+      writeFileSync(join(binDir, 'eslint.cmd'), `@echo off\r\n"${process.execPath}" "${eslintJs}"\r\n`);
+    } else {
+      writeFileSync(join(binDir, 'knip'), `#!/bin/sh\nexec "${process.execPath}" "${knipJs}"\n`);
+      writeFileSync(join(binDir, 'eslint'), `#!/bin/sh\nexec "${process.execPath}" "${eslintJs}"\n`);
+      chmodSync(join(binDir, 'knip'), 0o755);
+      chmodSync(join(binDir, 'eslint'), 0o755);
+    }
+
+    const scan = runProvedead(['scan', '--json', '--no-cache', '--protect', 'src/billing'], pkgDir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    assert.equal(parsed.scanStatus, 'ok', `Expected scanStatus ok with working knip+eslint, got: ${JSON.stringify(parsed.analyzers)}`);
+    assert.notEqual(parsed.analyzers.knip.parseError, true);
+    assert.notEqual(parsed.analyzers.eslint.parseError, true);
+    const files = parsed.fileCandidates.map((c) => c.file);
+    assert.ok(files.includes('src/dead.mjs'), 'Unprotected dead file should be reported');
+    assert.ok(!files.includes('tests/web.test.mjs'), 'Protected test file must be filtered out');
+    assert.ok(!files.includes('src/billing/secret.mjs'), 'Monorepo --protect file must be filtered out of knip');
+    assert.ok(!parsed.lintFindings.some((l) => l.file.includes('billing/secret')), 'Monorepo --protect file must be filtered out of eslint');
+    assert.ok(parsed.lintFindings.some((l) => l.file === 'src/live.mjs'), 'ESLint finding on live.mjs should be kept');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('safeRevertTo preserves staged new file on backup failure, and strict flag/config/trivial-verify gates reject bypasses', () => {
+  const { dir } = makeTempRepo('main');
+  try {
+    // 1. Trivial verify bypasses: `npm test || true`, `echo "pass; done"`
+    for (const cmd of ['npm test || true', 'npm test; true', 'echo "pass; done"', '((true))', 'true a b']) {
+      const r = runProvedead(['init', '--verify', cmd], dir);
+      assert.notEqual(r.status, 0, `Trivial verify "${cmd}" must be refused`);
+    }
+
+    // 2. Valueless --clean / --protect / empty --diff "" must be rejected with exit 2
+    assert.equal(runProvedead(['init', '--clean', '--verify', 'node tests/app.test.mjs'], dir).status, 2);
+    assert.equal(runProvedead(['init', '--clean', '', '--verify', 'node tests/app.test.mjs'], dir).status, 2);
+    assert.equal(runProvedead(['scan', '--diff', '', '--no-cache'], dir).status, 2);
+
+    // 3. Duplicate boolean =false must NOT become truthy `[false, false]`
+    const headSha = git(['rev-parse', 'HEAD'], dir);
+    git(['checkout', '--detach', headSha], dir);
+    const dupBool = runProvedead(
+      ['init', '--allow-detached=false', '--allow-detached=false', '--verify', 'node tests/app.test.mjs'],
+      dir
+    );
+    assert.equal(dupBool.status, 2, 'Duplicate boolean flag must be rejected');
+    git(['checkout', 'main'], dir);
+
+    // 4. .provedead.json `"clean": ["/dist"]` must NOT bypass absolute path rejection
+    writeFileSync(join(dir, '.provedead.json'), JSON.stringify({ verify: 'node tests/app.test.mjs', clean: ['/dist'] }));
+    git(['add', '.provedead.json'], dir);
+    git(['commit', '-m', 'add abs clean config'], dir);
+    const absCfg = runProvedead(['init'], dir);
+    assert.notEqual(absCfg.status, 0, '.provedead.json clean: ["/dist"] must be refused');
+    git(['reset', '--hard', 'HEAD~1'], dir);
+
+    // 5. Empty --files="" must be rejected instead of silently disabling scope check
+    assert.equal(runProvedead(['init', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+    rmSync(join(dir, 'src/dead.mjs'));
+    const emptyFiles = runProvedead(['commit-cut', '--files=', '--reason', 'empty scope'], dir);
+    assert.equal(emptyFiles.status, 2, 'Empty --files= must be rejected');
+    assert.equal(existsSync(join(dir, 'src/dead.mjs')), false, 'Rejected flag must not mutate working tree');
+    git(['checkout', '--', 'src/dead.mjs'], dir);
+
+    // 6. Staged new file (`A `) must NOT be permanently deleted by `git reset --hard` when backup fails!
+    writeFileSync(join(dir, '.git', 'provedead-backups'), 'block-backup-dir\n');
+    writeFileSync(join(dir, 'src/live.mjs'), 'export const add = (a, b) => a - b;\n');
+    writeFileSync(join(dir, 'src/staged-precious.txt'), 'do not lose me\n');
+    git(['add', 'src/staged-precious.txt'], dir);
+    const rev = runProvedead(['commit-cut', '--reason', 'break live with blocked staged-new backup'], dir);
+    assert.equal(rev.status, 3);
+    const revJson = JSON.parse(rev.stdout);
+    assert.equal(revJson.rollbackVerified, false);
+    assert.equal(
+      existsSync(join(dir, 'src/staged-precious.txt')),
+      true,
+      'Staged new file MUST remain intact on disk when backup fails!'
+    );
+    assert.equal(readFileSync(join(dir, 'src/staged-precious.txt'), 'utf8'), 'do not lose me\n');
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('stripJsComments handles export default /[/*]/ and ci-report --fail-on-dead ignores likely-trap LOW Python/Go/Rust symbols', () => {
+  const { dir } = makeTempRepo();
+  const baseDir = mkdtempSync(join(tmpdir(), 'provedead-cirep2-'));
+  try {
+    writeFileSync(
+      join(dir, 'src/def-re.mjs'),
+      "import { add } from './live.mjs';\nexport default /[/*]/;\nexport function afterDefault() { return add(1, 2); }\n"
+    );
+    writeFileSync(
+      join(dir, 'src/live.mjs'),
+      "import re, { afterDefault } from './def-re.mjs';\nexport const add = (a, b) => (re && afterDefault ? a + b : 0);\n"
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add export default regex'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const badLint = parsed.lintFindings.filter((l) => l.file === 'src/def-re.mjs');
+    assert.equal(badLint.length, 0, `export default /[/*]/ must not eat file to EOF: ${JSON.stringify(badLint)}`);
+
+    const script = resolve(__dirname, '../skills/provedead/scripts/ci-report.mjs');
+    const trapOnlyJson = join(baseDir, 'py-trap.json');
+    writeFileSync(
+      trapOnlyJson,
+      JSON.stringify({
+        ecosystem: 'python',
+        scanStatus: 'ok',
+        summary: { candidateDeadFiles: 0, likelyTrapFiles: 0, exportCandidates: 1, lintFindings: 0 },
+        fileCandidates: [],
+        exportCandidates: [
+          {
+            file: 'app/plugin.py',
+            line: 5,
+            name: 'hook',
+            classification: 'likely-trap',
+            confidence: 'LOW',
+            hints: ['Repo uses importlib.import_module']
+          }
+        ],
+        lintFindings: []
+      })
+    );
+    const res = spawnSync(process.execPath, [script, '--input', trapOnlyJson, '--fail-on-dead'], { encoding: 'utf8' });
+    assert.equal(res.status, 0, 'Python report with ONLY likely-trap LOW symbols must NOT fail --fail-on-dead');
+  } finally {
+    safeRm(dir);
+    safeRm(baseDir);
   }
 });

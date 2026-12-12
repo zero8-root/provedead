@@ -47,27 +47,88 @@ const PROTECTED_PATTERNS = [
   /(^|\/)(pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock)$/i,
   /(^|\/)(go\.mod|go\.sum|Cargo\.toml|Cargo\.lock)$/i,
   // Compiler, linter, test-runner, bundler & framework configs
-  /(^|\/)tsconfig(\.[^/]+)?\.json$/i,
-  /(^|\/)(\.eslintrc.*|eslint\.config\.[^/]+|biome\.jsonc?|\.prettierrc.*|prettier\.config\.[^/]+|\.babelrc.*|babel\.config\.[^/]+)$/i,
+  /(^|\/)tsconfig([.-][^/]+)?\.json$/i,
+  /(^|\/)(\.eslintrc.*|\.eslintignore|eslint\.config\.[^/]+|biome\.jsonc?|\.prettierrc.*|\.prettierignore|prettier\.config\.[^/]+|\.babelrc.*|babel\.config\.[^/]+)$/i,
   /(^|\/)(vitest|jest|playwright|cypress)\.config\.[^/]+$/i,
-  /(^|\/)(\.knip\.json|knip\.(json|jsonc|ts|js|mjs|cjs))$/i,
+  /(^|\/)(\.knip\.jsonc?|knip(\.config)?\.(json|jsonc|ts|js|mjs|cjs))$/i,
   /(^|\/)(next|vite|webpack|rollup|astro|nuxt|svelte|remix|tailwind|postcss|drizzle|tsup|esbuild)\.config\.[^/]+$/i,
   /(^|\/)(turbo\.json|pytest\.ini|mypy\.ini|\.?ruff\.toml|wrangler\.(toml|jsonc?)|prisma\/schema\.prisma)$/i,
   /(^|\/)scripts\/clean-dist\.[^/]+$/i,
   // CI, containers, secrets & database migrations
   /(^|\/)\.github\/workflows\//i,
-  /(^|\/)(Dockerfile(\.[^/]+)?|docker-compose[^/]*\.ya?ml|Makefile)$/i,
-  /(^|\/)\.env(\.[^/]+)?$/i,
+  /(^|\/)(Dockerfile([.-][^/]+)?|[^/]+\.Dockerfile|docker-compose[^/]*\.ya?ml|Makefile)$/i,
+  /(^|\/)\.env([._-][^/]+|rc)?$/i,
   /(^|\/)(?:[a-z0-9_-]*_)?migrations?\//i,
   /(^|\/)alembic\//i
 ];
 
-const TRIVIAL_VERIFY_PATTERNS = [
-  /^\s*true\s*$/i,
-  /^\s*:\s*$/,
-  /^\s*exit\s+0\s*$/i,
-  /^\s*echo(\s+.*)?$/i
-];
+function splitShellCommands(cmd) {
+  const segments = [];
+  let cur = '';
+  let quote = null;
+  let op = 'start';
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) {
+        cur += cmd[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < cmd.length) {
+      cur += ch + cmd[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if ((ch === '&' && cmd[i + 1] === '&') || (ch === '|' && cmd[i + 1] === '|')) {
+      const nextOp = ch + cmd[i + 1];
+      if (cur.trim()) segments.push({ op, cmd: cur.trim() });
+      op = nextOp;
+      cur = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ';') {
+      if (cur.trim()) segments.push({ op, cmd: cur.trim() });
+      op = ';';
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push({ op, cmd: cur.trim() });
+  return segments;
+}
+
+function isSingleTrivialCommand(seg) {
+  let s = String(seg ?? '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner || inner === s) break;
+    s = inner;
+  }
+  if (!s) return true;
+  return /^(?:(?:\/(?:usr\/)?bin\/)?true(?:\s+.*)?|:|exit(?:\s+0)?|echo(?:\.|\s+.*)?)$/i.test(s);
+}
+
+function isTrivialVerifyCommand(disp) {
+  const trimmed = String(disp ?? '').trim();
+  if (!trimmed) return true;
+  const segments = splitShellCommands(trimmed);
+  if (segments.length === 0) return true;
+  if (segments.every((seg) => isSingleTrivialCommand(seg.cmd))) return true;
+  // A trailing `|| true` / `; true` / `|| exit 0` unconditionally masks verification failures.
+  const last = segments[segments.length - 1];
+  if ((last.op === '||' || last.op === ';') && isSingleTrivialCommand(last.cmd)) return true;
+  return false;
+}
 
 const HELP_TEXT = `provedead v${VERSION} — Deterministic git & verification harness for dead-code cuts
 
@@ -125,6 +186,7 @@ function gitRaw(args, cwd) {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd,
     encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe']
   });
 }
@@ -227,8 +289,22 @@ function assertGitCommitIdentity(repoRoot) {
 
 function tryAcquireLockFd(lockPath) {
   const fd = openSync(lockPath, 'wx');
-  writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
-  return fd;
+  try {
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    return fd;
+  } catch (err) {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }
 
 async function withRepoLock(repoRoot, fn) {
@@ -239,16 +315,68 @@ async function withRepoLock(repoRoot, fn) {
     fd = tryAcquireLockFd(lockPath);
   } catch (err) {
     if (err && err.code === 'EEXIST') {
-      // Check whether the lock belongs to a dead PID (e.g. SIGKILL/power loss) and recover cleanly.
+      // Atomic stale-lock recovery: inspect -> rename to unique reap path -> verify -> unlink -> acquire.
+      // Prevents TOCTOU race where two waiters could unlink each other's live lock.
       let recovered = false;
       try {
-        const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
-        const heldPid = Number(existing?.pid);
-        if (Number.isInteger(heldPid) && heldPid > 0 && !isProcessAlive(heldPid)) {
-          console.error(`[provedead] Removing stale lock from dead process (pid ${heldPid}).`);
-          unlinkSync(lockPath);
-          fd = tryAcquireLockFd(lockPath);
-          recovered = true;
+        const st = lstatSync(lockPath);
+        const raw = readFileSync(lockPath, 'utf8').trim();
+        let staleLabel = null;
+        if (!raw) {
+          if (Date.now() - st.mtimeMs > 2000) staleLabel = 'empty crashed lock';
+        } else {
+          const existing = JSON.parse(raw);
+          const heldPid = Number(existing?.pid);
+          if (Number.isInteger(heldPid) && heldPid > 0 && !isProcessAlive(heldPid)) {
+            staleLabel = `dead process (pid ${heldPid})`;
+          }
+        }
+        if (staleLabel) {
+          const reapPath = `${lockPath}.reap-${process.pid}-${Date.now()}`;
+          renameSync(lockPath, reapPath);
+          const tryRestoreReaped = () => {
+            try {
+              if (!existsSync(lockPath)) renameSync(reapPath, lockPath);
+            } catch {
+              // ignore — never overwrite another holder's lock
+            }
+          };
+          try {
+            const reapStat = lstatSync(reapPath);
+            const reapedRaw = readFileSync(reapPath, 'utf8').trim();
+            if (!reapedRaw) {
+              if (Date.now() - reapStat.mtimeMs <= 2000) {
+                tryRestoreReaped();
+              } else {
+                console.error(`[provedead] Removing stale lock from ${staleLabel}.`);
+                unlinkSync(reapPath);
+                fd = tryAcquireLockFd(lockPath);
+                recovered = true;
+              }
+            } else {
+              const reapedPid = Number(JSON.parse(reapedRaw)?.pid);
+              if (Number.isInteger(reapedPid) && reapedPid > 0 && isProcessAlive(reapedPid)) {
+                tryRestoreReaped();
+              } else {
+                console.error(`[provedead] Removing stale lock from ${staleLabel}.`);
+                unlinkSync(reapPath);
+                fd = tryAcquireLockFd(lockPath);
+                recovered = true;
+              }
+            }
+          } catch {
+            // Partial JSON from a fresh concurrent writer: restore if fresh instead of deleting live lock.
+            try {
+              const reapStat = lstatSync(reapPath);
+              if (Date.now() - reapStat.mtimeMs <= 2000) {
+                tryRestoreReaped();
+              } else {
+                unlinkSync(reapPath);
+              }
+            } catch {
+              // ignore
+            }
+          }
         }
       } catch {
         // Lock unreadable or raced with another writer — fall through to refusal
@@ -299,7 +427,9 @@ function loadSession(repoRoot) {
 function saveSession(repoRoot, session) {
   const sessionPath = getSessionPath(repoRoot);
   mkdirSync(dirname(sessionPath), { recursive: true });
-  writeFileSync(sessionPath, JSON.stringify(session, null, 2));
+  const tmpPath = `${sessionPath}.tmp-${process.pid}`;
+  writeFileSync(tmpPath, JSON.stringify(session, null, 2));
+  renameSync(tmpPath, sessionPath);
 }
 
 function removeSession(repoRoot) {
@@ -341,25 +471,70 @@ function stripJsonTrailingCommas(text) {
 function readJsonSafe(filePath) {
   if (!existsSync(filePath)) return null;
   try {
-    const raw = readFileSync(filePath, 'utf8');
+    const raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     return JSON.parse(stripJsonTrailingCommas(stripJsComments(raw)));
   } catch {
     return null;
   }
 }
 
+const PROJECT_MANIFEST_FILES = [
+  '.provedead.json',
+  'package.json',
+  'pyproject.toml',
+  'pytest.ini',
+  'setup.py',
+  'go.mod',
+  'Cargo.toml'
+];
+
 function findProjectRoot(cwd, repoRoot) {
-  const normCwd = canonicalPath(cwd);
-  if (
-    existsSync(resolve(normCwd, '.provedead.json')) ||
-    existsSync(resolve(normCwd, 'package.json')) ||
-    existsSync(resolve(normCwd, 'pyproject.toml')) ||
-    existsSync(resolve(normCwd, 'go.mod')) ||
-    existsSync(resolve(normCwd, 'Cargo.toml'))
-  ) {
-    return normCwd;
+  const normRoot = canonicalPath(repoRoot);
+  let cur = canonicalPath(cwd);
+  while (true) {
+    if (PROJECT_MANIFEST_FILES.some((f) => existsSync(resolve(cur, f)))) {
+      return cur;
+    }
+    if (cur === normRoot) break;
+    const parent = dirname(cur);
+    if (!parent || parent === cur) break;
+    const relToRoot = relative(normRoot, parent).replace(/\\/g, '/');
+    if (relToRoot.startsWith('..') || isAbsolute(relToRoot)) break;
+    cur = parent;
   }
-  return repoRoot;
+  return normRoot;
+}
+
+function toRepoRelPath(baseDir, repoRoot, rawPath) {
+  const raw = String(rawPath ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/^(?:\.\/)+/, '');
+  if (!raw) return '';
+  if (canonicalPath(baseDir) === canonicalPath(repoRoot)) {
+    return raw.replace(/\/+$/, '');
+  }
+  const rel = relative(canonicalPath(repoRoot), resolve(baseDir, raw)).replace(/\\/g, '/').replace(/\/+$/, '');
+  return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : raw.replace(/\/+$/, '');
+}
+
+function parseConfigListField(raw, fieldName) {
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw === 'string') {
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const item of raw) {
+      if (typeof item !== 'string') {
+        fail(`Invalid \`${fieldName}\` in .provedead.json: every element must be a string.`);
+      }
+      const trimmed = item.trim();
+      if (trimmed) out.push(trimmed);
+    }
+    return out;
+  }
+  fail(`Invalid \`${fieldName}\` in .provedead.json: must be a string or array of strings.`);
 }
 
 function parseVerifySpecValue(raw, label) {
@@ -386,18 +561,16 @@ function loadProjectConfig(projectDir, repoRoot = projectDir) {
   const configPath = existsSync(localCfg) ? localCfg : existsSync(rootCfg) ? rootCfg : null;
   if (!configPath) return null;
   const cfgDir = dirname(configPath);
-  const toRepoRel = (p) => {
-    const raw = String(p ?? '').trim();
-    if (!raw || isAbsolute(raw) || cfgDir === repoRoot) return raw;
-    const rel = relative(repoRoot, resolve(cfgDir, raw)).replace(/\\/g, '/');
-    return rel && !rel.startsWith('..') ? rel : raw;
-  };
+  const toRepoRel = (p) => toRepoRelPath(cfgDir, repoRoot, p);
   try {
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
-    const timeoutSec =
-      parsed.timeoutSec !== undefined && Number.isFinite(Number(parsed.timeoutSec))
-        ? Number(parsed.timeoutSec)
-        : null;
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+    let timeoutSec = null;
+    if (parsed.timeoutSec !== undefined && parsed.timeoutSec !== null) {
+      if (typeof parsed.timeoutSec !== 'number' || !Number.isFinite(parsed.timeoutSec) || parsed.timeoutSec < 1) {
+        fail(`Invalid \`timeoutSec\` "${parsed.timeoutSec}" in .provedead.json. Must be a number >= 1.`);
+      }
+      timeoutSec = parsed.timeoutSec;
+    }
     const verify = parseVerifySpecValue(parsed.verify, 'verify');
     let verifySteps = null;
     if (parsed.verifySteps !== undefined && parsed.verifySteps !== null) {
@@ -421,15 +594,22 @@ function loadProjectConfig(projectDir, repoRoot = projectDir) {
       }
       mode = m;
     }
-    const rawClean = Array.isArray(parsed.clean) ? parsed.clean.map(String) : parseListFlag(parsed.clean);
-    const rawProtect = Array.isArray(parsed.protect) ? parsed.protect.map(String) : parseListFlag(parsed.protect);
+    const hasClean = parsed.clean !== undefined && parsed.clean !== null;
+    const rawClean = parseConfigListField(parsed.clean, 'clean');
+    const rawProtect = parseConfigListField(parsed.protect, 'protect');
+    const toCleanEntry = (p) => {
+      const trimmed = String(p ?? '').trim();
+      if (isAbsolute(trimmed)) return trimmed;
+      return toRepoRel(trimmed);
+    };
     return {
       path: configPath,
       mode,
       verify,
       verifySteps,
-      clean: rawClean.map(toRepoRel),
-      protect: rawProtect.map(toRepoRel),
+      hasClean,
+      clean: rawClean.map(toCleanEntry).filter(Boolean),
+      protect: rawProtect.map(toRepoRel).filter(Boolean),
       timeoutSec
     };
   } catch (err) {
@@ -437,20 +617,24 @@ function loadProjectConfig(projectDir, repoRoot = projectDir) {
   }
 }
 
-function detectPackageManager(projectDir, pkg) {
-  const pmField = typeof pkg?.packageManager === 'string' ? pkg.packageManager.toLowerCase() : '';
+function detectPackageManager(projectDir, pkg, repoRoot = projectDir) {
+  const rootPkg = canonicalPath(projectDir) !== canonicalPath(repoRoot) ? readJsonSafe(resolve(repoRoot, 'package.json')) : null;
+  const pmField = (
+    typeof pkg?.packageManager === 'string'
+      ? pkg.packageManager
+      : typeof rootPkg?.packageManager === 'string'
+        ? rootPkg.packageManager
+        : ''
+  ).toLowerCase();
   const win = process.platform === 'win32';
-  if (pmField.startsWith('pnpm@') || existsSync(resolve(projectDir, 'pnpm-lock.yaml'))) {
+  const hasLock = (name) => existsSync(resolve(projectDir, name)) || existsSync(resolve(repoRoot, name));
+  if (pmField.startsWith('pnpm@') || hasLock('pnpm-lock.yaml')) {
     return { name: 'pnpm', run: (s) => `${win ? 'pnpm.cmd' : 'pnpm'} run ${s}`, test: `${win ? 'pnpm.cmd' : 'pnpm'} test` };
   }
-  if (pmField.startsWith('yarn@') || existsSync(resolve(projectDir, 'yarn.lock'))) {
+  if (pmField.startsWith('yarn@') || hasLock('yarn.lock')) {
     return { name: 'yarn', run: (s) => `${win ? 'yarn.cmd' : 'yarn'} ${s}`, test: `${win ? 'yarn.cmd' : 'yarn'} test` };
   }
-  if (
-    pmField.startsWith('bun@') ||
-    existsSync(resolve(projectDir, 'bun.lock')) ||
-    existsSync(resolve(projectDir, 'bun.lockb'))
-  ) {
+  if (pmField.startsWith('bun@') || hasLock('bun.lock') || hasLock('bun.lockb')) {
     return { name: 'bun', run: (s) => `bun run ${s}`, test: 'bun test' };
   }
   const npm = win ? 'npm.cmd' : 'npm';
@@ -466,7 +650,7 @@ function detectProjectSettings(projectDir, repoRoot) {
   const pkg = readJsonSafe(resolve(projectDir, 'package.json'));
   if (pkg) {
     ecosystem = 'js-ts';
-    const pm = detectPackageManager(projectDir, pkg);
+    const pm = detectPackageManager(projectDir, pkg, repoRoot);
     packageManager = pm.name;
     const scripts = pkg.scripts ?? {};
     const hasRealTest =
@@ -494,9 +678,8 @@ function detectProjectSettings(projectDir, repoRoot) {
       const norm = outDir.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
       if (norm && norm !== '.' && !norm.startsWith('..')) {
         const relFromRepo = relative(repoRoot, resolve(projectDir, norm)).replace(/\\/g, '/');
-        if (relFromRepo && !relFromRepo.startsWith('..')) {
-          const tracked = git(['ls-files', '--', relFromRepo], repoRoot);
-          if (tracked.length === 0) {
+        if (relFromRepo && !relFromRepo.startsWith('..') && !hasGitSegment(relFromRepo)) {
+          if (!findTrackedFileUnder(repoRoot, relFromRepo)) {
             clean.push(relFromRepo);
           }
         }
@@ -520,22 +703,71 @@ function detectProjectSettings(projectDir, repoRoot) {
   return { ecosystem, packageManager, verify, clean };
 }
 
+function requireSingleStringFlag(flags, name) {
+  if (!(name in flags) || flags[name] === undefined) return null;
+  const val = flags[name];
+  if (Array.isArray(val)) {
+    fail(`Flag "--${name}" cannot be specified more than once.`, 2);
+  }
+  if (typeof val !== 'string' || !val.trim()) {
+    fail(`Flag "--${name}" requires a non-empty value.`, 2);
+  }
+  return val.trim();
+}
+
+function parseValidatedListFlag(flags, name) {
+  if (!(name in flags) || flags[name] === undefined) return { present: false, items: [] };
+  const raw = flags[name];
+  const entries = Array.isArray(raw) ? raw : [raw];
+  const out = [];
+  for (const entry of entries) {
+    if (typeof entry !== 'string') {
+      fail(`Flag "--${name}" requires a non-empty value.`, 2);
+    }
+    const parts = entry
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) {
+      fail(`Flag "--${name}" requires a non-empty value.`, 2);
+    }
+    out.push(...parts);
+  }
+  return { present: true, items: out };
+}
+
 function resolveEffectiveSettings(projectDir, repoRoot, flags) {
   const fileCfg = loadProjectConfig(projectDir, repoRoot);
   const auto = detectProjectSettings(projectDir, repoRoot);
 
-  const flagVerify = typeof flags.verify === 'string' ? flags.verify.trim() : null;
-  const flagClean = parseListFlag(flags.clean);
-  const flagProtect = parseListFlag(flags.protect);
-  const flagMode = typeof flags.mode === 'string' ? flags.mode.trim().toLowerCase() : null;
-  const flagTimeout =
-    flags.timeout !== undefined && Number.isFinite(Number(flags.timeout))
-      ? Number(flags.timeout)
-      : null;
+  const flagVerify = requireSingleStringFlag(flags, 'verify');
+  const parsedCleanFlag = parseValidatedListFlag(flags, 'clean');
+  const hasFlagClean = parsedCleanFlag.present;
+  const flagClean = parsedCleanFlag.items
+    .map((p) => {
+      const trimmed = String(p ?? '').trim();
+      if (isAbsolute(trimmed)) return trimmed;
+      return toRepoRelPath(projectDir, repoRoot, trimmed);
+    })
+    .filter(Boolean);
+  const flagProtect = parseValidatedListFlag(flags, 'protect').items
+    .map((p) => toRepoRelPath(projectDir, repoRoot, p))
+    .filter(Boolean);
+  const rawFlagMode = requireSingleStringFlag(flags, 'mode');
+  const flagMode = rawFlagMode ? rawFlagMode.toLowerCase() : null;
+  let flagTimeout = null;
+  if ('timeout' in flags && flags.timeout !== undefined) {
+    const rawT = requireSingleStringFlag(flags, 'timeout');
+    const parsedT = Number(rawT);
+    if (!Number.isFinite(parsedT) || parsedT < 1) {
+      fail(`Invalid --timeout value "${rawT}". Must be a number >= 1 second.`, 2);
+    }
+    flagTimeout = parsedT;
+  }
 
   const mode = flagMode || fileCfg?.mode || 'assisted';
   if (mode !== 'assisted' && mode !== 'auto') {
-    fail(`Invalid --mode "${flags.mode}". Must be "assisted" or "auto".`);
+    fail(`Invalid --mode "${flags.mode}". Must be "assisted" or "auto".`, 2);
   }
 
   let verifySteps = null;
@@ -559,17 +791,16 @@ function resolveEffectiveSettings(projectDir, repoRoot, flags) {
     verifySource = 'auto-detected';
   }
 
-  const cleanRaw =
-    flagClean.length > 0
-      ? flagClean
-      : fileCfg?.clean?.length
-        ? fileCfg.clean
-        : auto.clean;
+  const cleanRaw = hasFlagClean
+    ? flagClean
+    : fileCfg?.hasClean
+      ? fileCfg.clean
+      : auto.clean;
 
   const protect = Array.from(new Set([...(fileCfg?.protect ?? []), ...flagProtect]));
   const timeoutSec = flagTimeout ?? fileCfg?.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
   if (!Number.isFinite(timeoutSec) || timeoutSec < 1) {
-    fail(`Invalid --timeout value "${flags.timeout ?? fileCfg?.timeoutSec}". Must be >= 1 second.`);
+    fail(`Invalid --timeout value "${flags.timeout ?? fileCfg?.timeoutSec}". Must be >= 1 second.`, 2);
   }
 
   return {
@@ -586,9 +817,9 @@ function resolveEffectiveSettings(projectDir, repoRoot, flags) {
   };
 }
 
-const SHELL_META_RE = /[&|;<>()$`"'\\*?!~#\r\n]/;
-const WIN_SHELL_DANGEROUS_RE = /[&|;<>()$`"'\r\n]/;
-const WIN_BATCH_BIN_RE = /(\.(cmd|bat)$|^(npm|pnpm|yarn|npx)$)/i;
+const SHELL_META_RE = /[&|;<>()$`"'\\*?[\]!~#\r\n]/;
+const WIN_SHELL_DANGEROUS_RE = /[&|;<>()$`"'%^!\r\n]/;
+const WIN_BATCH_BIN_RE = /(\.(cmd|bat)$|(^|[\\/])(npm|pnpm|yarn|npx|pnpx|yarnpkg|corepack)$)/i;
 
 function formatVerifyDisplay(verifySpec) {
   if (!verifySpec) return '';
@@ -666,6 +897,7 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
 
     activeRuntime.childPid = child.pid ?? null;
 
+    const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -675,10 +907,18 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk) => {
-      stdout += chunk;
+      if (stdout.length < MAX_CAPTURE_BYTES) {
+        stdout += chunk;
+      } else {
+        stdout = stdout.slice(-Math.floor(MAX_CAPTURE_BYTES / 2)) + chunk;
+      }
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += chunk;
+      if (stderr.length < MAX_CAPTURE_BYTES) {
+        stderr += chunk;
+      } else {
+        stderr = stderr.slice(-Math.floor(MAX_CAPTURE_BYTES / 2)) + chunk;
+      }
     });
 
     const finish = (code) => {
@@ -701,12 +941,13 @@ function runVerifyCommand(verifySpec, cwd, timeoutSec = DEFAULT_TIMEOUT_SEC) {
       });
     };
 
+    const timeoutMs = Math.min(Math.max(1, Math.round(timeoutSec * 1000)), 2_147_483_647);
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessTree(child.pid);
       // Safety fallback in case a stdio pipe takes a moment to drain after kill
       setTimeout(() => finish(124), 500).unref();
-    }, Math.round(timeoutSec * 1000));
+    }, timeoutMs);
     timer.unref();
 
     child.on('error', (err) => {
@@ -778,10 +1019,11 @@ function getWorkingTreeEntries(repoRoot) {
   // Use -z (NUL-delimited, unquoted raw UTF-8) + core.quotepath=false so non-ASCII,
   // spaces, and special characters in filenames are never octal-escaped or mangled.
   const raw = gitRaw(['status', '--porcelain=v1', '-uall', '-z'], repoRoot);
-  if (!raw) return { all: [], untracked: [], tracked: [] };
+  if (!raw) return { all: [], untracked: [], stagedNew: [], tracked: [] };
   const tokens = raw.split('\0');
   const all = new Set();
   const untracked = new Set();
+  const stagedNew = new Set();
   const tracked = new Set();
 
   for (let i = 0; i < tokens.length; i++) {
@@ -799,13 +1041,20 @@ function getWorkingTreeEntries(repoRoot) {
     }
     for (const p of paths) {
       all.add(p);
-      if (statusCode === '??') untracked.add(p);
-      else tracked.add(p);
+      if (statusCode === '??') {
+        untracked.add(p);
+      } else {
+        tracked.add(p);
+        if (statusCode[0] === 'A' && p === pathA) {
+          stagedNew.add(p);
+        }
+      }
     }
   }
   return {
     all: Array.from(all).sort(),
     untracked: Array.from(untracked).sort(),
+    stagedNew: Array.from(stagedNew).sort(),
     tracked: Array.from(tracked).sort()
   };
 }
@@ -814,31 +1063,91 @@ function getWorkingTreeFiles(repoRoot) {
   return getWorkingTreeEntries(repoRoot).all;
 }
 
+const IS_CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+function hasGitSegment(relPath) {
+  return relPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .some((seg) => /^\.git\.?$/i.test(seg));
+}
+
+function findTrackedFileUnder(repoRoot, relPath) {
+  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
+  if (!norm) return null;
+  const raw = gitRaw(['--literal-pathspecs', 'ls-files', '-z'], repoRoot);
+  if (!raw) return null;
+  const target = IS_CASE_INSENSITIVE_FS ? norm.toLowerCase() : norm;
+  const prefix = `${target}/`;
+  for (const file of raw.split('\0')) {
+    if (!file) continue;
+    const normFile = file.replace(/\\/g, '/');
+    const cmp = IS_CASE_INSENSITIVE_FS ? normFile.toLowerCase() : normFile;
+    if (cmp === target || cmp.startsWith(prefix)) {
+      return normFile;
+    }
+  }
+  return null;
+}
+
+function findNestedSymlink(dirAbs, realRoot) {
+  let entries;
+  try {
+    entries = readdirSync(dirAbs);
+  } catch {
+    return null;
+  }
+  for (const name of entries) {
+    const child = join(dirAbs, name);
+    let lst;
+    try {
+      lst = lstatSync(child);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink()) {
+      return relative(realRoot, child).replace(/\\/g, '/');
+    }
+    if (lst.isDirectory()) {
+      const nested = findNestedSymlink(child, realRoot);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 /**
- * Symlink-hardened path validator: walks every path segment from repoRoot to target,
- * rejecting any symlink component and verifying realpath stays strictly inside realpath(repoRoot).
+ * Symlink-hardened & case-insensitive-FS-safe path validator: walks every path segment from
+ * repoRoot to target, rejects symlinks (including nested symlinks), `.git` segments (any case/depth),
+ * non-directories, and any git-tracked files (literal pathspecs + case-folded on Windows/macOS).
  */
-function assertSafeCleanPath(repoRoot, rawDir) {
-  const cleaned = rawDir.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
-  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '.git' || cleaned.startsWith('.git/')) {
-    fail(`Refusing unsafe --clean directory: "${rawDir}".`);
+function assertSafeCleanPath(repoRoot, rawDir, { throwOnError = false } = {}) {
+  const reject = (msg) => {
+    if (throwOnError) throw new Error(msg);
+    fail(msg);
+  };
+  const cleaned = rawDir.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+|\/+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..' || hasGitSegment(cleaned)) {
+    reject(`Refusing unsafe --clean directory: "${rawDir}".`);
   }
   if (isAbsolute(rawDir.trim())) {
-    fail(`Refusing absolute --clean path: "${rawDir}". Use a repo-relative path.`);
+    reject(`Refusing absolute --clean path: "${rawDir}". Use a repo-relative path.`);
   }
 
-  const realRoot = realpathSync(repoRoot);
+  const realRoot = canonicalPath(repoRoot);
   const abs = resolve(realRoot, cleaned);
   const rel = relative(realRoot, abs).replace(/\\/g, '/');
-  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel === '.git' || rel.startsWith('.git/')) {
-    fail(`Refusing --clean path outside repository root: "${rawDir}".`);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || hasGitSegment(rel)) {
+    reject(`Refusing --clean path outside repository root: "${rawDir}".`);
   }
 
   // Walk every segment from realRoot down to abs and forbid symlinks at any level (including broken symlinks).
   const segments = rel.split('/').filter(Boolean);
   let cursor = realRoot;
-  for (const seg of segments) {
-    cursor = join(cursor, seg);
+  let leafStat = null;
+  let canonicalRel = rel;
+  for (let idx = 0; idx < segments.length; idx++) {
+    cursor = join(cursor, segments[idx]);
     let lst = null;
     try {
       lst = lstatSync(cursor);
@@ -846,22 +1155,37 @@ function assertSafeCleanPath(repoRoot, rawDir) {
       break;
     }
     if (lst.isSymbolicLink()) {
-      fail(`Refusing --clean "${rawDir}": path component "${relative(realRoot, cursor).replace(/\\/g, '/')}" is a symlink.`);
+      reject(`Refusing --clean "${rawDir}": path component "${relative(realRoot, cursor).replace(/\\/g, '/')}" is a symlink.`);
     }
-    const realCur = realpathSync(cursor);
+    const realCur = canonicalPath(cursor);
     const relReal = relative(realRoot, realCur).replace(/\\/g, '/');
-    if (!relReal || relReal.startsWith('..') || isAbsolute(relReal)) {
-      fail(`Refusing --clean "${rawDir}": resolved real path escapes repository root.`);
+    if (!relReal || relReal.startsWith('..') || isAbsolute(relReal) || hasGitSegment(relReal)) {
+      reject(`Refusing --clean "${rawDir}": resolved real path escapes repository root or targets .git.`);
+    }
+    if (idx === segments.length - 1) {
+      leafStat = lst;
+      canonicalRel = relReal;
     }
   }
 
-  const tracked = git(['ls-files', '--', rel], repoRoot);
-  if (tracked.length > 0) {
-    fail(
-      `Refusing --clean "${rel}": directory contains git-tracked files (${tracked.split(/\r?\n/)[0]}). Only untracked build artifacts may be cleaned.`
+  if (leafStat && !leafStat.isDirectory()) {
+    reject(`Refusing --clean "${rawDir}": target is not a directory.`);
+  }
+
+  const trackedFile = findTrackedFileUnder(repoRoot, canonicalRel) || findTrackedFileUnder(repoRoot, rel);
+  if (trackedFile) {
+    reject(
+      `Refusing --clean "${canonicalRel}": directory contains git-tracked files (${trackedFile}). Only untracked build artifacts may be cleaned.`
     );
   }
-  return rel;
+
+  if (leafStat && leafStat.isDirectory()) {
+    const nestedLink = findNestedSymlink(resolve(realRoot, canonicalRel), realRoot);
+    if (nestedLink) {
+      reject(`Refusing --clean "${rawDir}": contains nested symlink "${nestedLink}".`);
+    }
+  }
+  return canonicalRel;
 }
 
 function validateCleanDirs(repoRoot, rawDirs) {
@@ -873,15 +1197,18 @@ function validateCleanDirs(repoRoot, rawDirs) {
   return normalized;
 }
 
-function cleanBuildDirs(repoRoot, cleanDirs) {
-  const realRoot = realpathSync(repoRoot);
+function cleanBuildDirs(repoRoot, cleanDirs, opts = {}) {
+  const realRoot = canonicalPath(repoRoot);
   for (const rel of cleanDirs) {
-    const safeRel = assertSafeCleanPath(repoRoot, rel);
+    const safeRel = assertSafeCleanPath(repoRoot, rel, opts);
     const abs = resolve(realRoot, safeRel);
     if (existsSync(abs)) {
-      // Double-check leaf is not a symlink right before deletion
-      if (lstatSync(abs).isSymbolicLink()) {
-        fail(`Refusing to clean symlink "${safeRel}".`);
+      // Double-check leaf is a real directory right before deletion
+      const lst = lstatSync(abs);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) {
+        const msg = `Refusing to clean non-directory or symlink "${safeRel}".`;
+        if (opts.throwOnError) throw new Error(msg);
+        fail(msg);
       }
       rmSync(abs, { recursive: true, force: true });
     }
@@ -889,31 +1216,40 @@ function cleanBuildDirs(repoRoot, cleanDirs) {
 }
 
 function matchesExtraProtect(normalizedFile, extraProtects) {
+  const cmpFile = IS_CASE_INSENSITIVE_FS ? normalizedFile.toLowerCase() : normalizedFile;
   for (const raw of extraProtects) {
-    const pat = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const pat = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
     if (!pat) continue;
-    if (normalizedFile === pat || normalizedFile.startsWith(`${pat}/`) || normalizedFile.endsWith(`/${pat}`)) {
+    const cmpPat = IS_CASE_INSENSITIVE_FS ? pat.toLowerCase() : pat;
+    if (cmpFile === cmpPat || cmpFile.startsWith(`${cmpPat}/`) || cmpFile.endsWith(`/${cmpPat}`)) {
       return true;
     }
   }
   return false;
 }
 
+function isProtectedPath(file, extraProtects = [], scanRoot = null, repoRoot = null) {
+  const norm = normalizeRelPath(file);
+  if (!norm) return false;
+  const candidates = [norm];
+  if (scanRoot && repoRoot && canonicalPath(scanRoot) !== canonicalPath(repoRoot)) {
+    const repoRel = toRepoRelPath(scanRoot, repoRoot, norm);
+    if (repoRel && repoRel !== norm) candidates.push(repoRel);
+  }
+  return candidates.some(
+    (c) => PROTECTED_PATTERNS.some((re) => re.test(c)) || matchesExtraProtect(c, extraProtects)
+  );
+}
+
 function findProtectedViolations(files, extraProtects = []) {
-  return files.filter((file) => {
-    const normalized = file.replace(/\\/g, '/');
-    return (
-      PROTECTED_PATTERNS.some((re) => re.test(normalized)) ||
-      matchesExtraProtect(normalized, extraProtects)
-    );
-  });
+  return files.filter((file) => isProtectedPath(file, extraProtects));
 }
 
 function verifyBackupIntegrity(dst, expectedSize) {
   try {
     const dstStat = lstatSync(dst);
-    if (expectedSize !== null && dstStat.isFile() && dstStat.size !== expectedSize) {
-      return false;
+    if (expectedSize !== null) {
+      return dstStat.isFile() && dstStat.size === expectedSize;
     }
     return true;
   } catch {
@@ -922,19 +1258,19 @@ function verifyBackupIntegrity(dst, expectedSize) {
 }
 
 /**
- * Safe rollback: restores tracked files via `git reset --hard <sha>`, and instead of
- * permanently destroying untracked files with `git clean -fd`, moves them into a
- * verified recovery folder inside `.git/provedead-backups/<timestamp>/`.
- * If backup fails or cannot be verified for any file, that original file is NEVER deleted
- * and `git clean -fd` is skipped so unrelated user data is never lost.
+ * Safe rollback: backs up untracked AND newly staged (`A `) files into a verified
+ * recovery folder inside `.git/provedead-backups/<timestamp>/` BEFORE running
+ * `git reset --hard <sha>`. If backup fails for any file that would collide with `<sha>`,
+ * `git reset --hard` is skipped so user data is never silently overwritten.
  */
 function safeRevertTo(repoRoot, sha) {
-  const { untracked } = getWorkingTreeEntries(repoRoot);
+  const { untracked, stagedNew } = getWorkingTreeEntries(repoRoot);
+  const toBackup = Array.from(new Set([...untracked, ...stagedNew])).sort();
   let backupDir = null;
   const backedUp = [];
   const failedBackups = [];
 
-  if (untracked.length > 0) {
+  if (toBackup.length > 0) {
     const stamp = `${makeTimestamp()}-${process.pid}`;
     backupDir = getGitPath(repoRoot, `provedead-backups/${stamp}`);
     let dirReady = false;
@@ -946,7 +1282,7 @@ function safeRevertTo(repoRoot, sha) {
       dirErrMsg = err instanceof Error ? err.message : String(err);
     }
 
-    for (const rel of untracked) {
+    for (const rel of toBackup) {
       const src = resolve(repoRoot, rel);
       let srcStat;
       try {
@@ -962,14 +1298,22 @@ function safeRevertTo(repoRoot, sha) {
 
       const expectedSize = srcStat.isFile() ? srcStat.size : null;
       const dst = resolve(backupDir, rel);
+      let moved = false;
       try {
         mkdirSync(dirname(dst), { recursive: true });
         renameSync(src, dst);
+        moved = true;
         if (!verifyBackupIntegrity(dst, expectedSize)) {
-          throw new Error('Backup integrity check failed after move.');
+          failedBackups.push({ file: rel, error: 'Backup integrity check failed after move.' });
+          backedUp.push(rel);
+        } else {
+          backedUp.push(rel);
         }
-        backedUp.push(rel);
       } catch (renameErr) {
+        if (moved) {
+          failedBackups.push({ file: rel, error: renameErr instanceof Error ? renameErr.message : String(renameErr) });
+          continue;
+        }
         // Cross-device or lock fallback: copy -> verify integrity -> ONLY THEN remove original.
         try {
           mkdirSync(dirname(dst), { recursive: true });
@@ -988,24 +1332,76 @@ function safeRevertTo(repoRoot, sha) {
     }
   }
 
-  // `git reset --hard` only reverts tracked files; it never removes untracked files.
-  git(['reset', '--hard', sha], repoRoot);
+  // Check whether any failed-backup file is a staged-new (`A `) entry (which `git reset --hard`
+  // would unconditionally unlink!) OR collides with a path/prefix in `sha`.
+  let resetCollision = false;
+  if (failedBackups.length > 0) {
+    const stagedNewSet = new Set(stagedNew.map((p) => (IS_CASE_INSENSITIVE_FS ? p.toLowerCase() : p)));
+    for (const fb of failedBackups) {
+      const cmp = IS_CASE_INSENSITIVE_FS ? fb.file.toLowerCase() : fb.file;
+      if (stagedNewSet.has(cmp)) {
+        resetCollision = true;
+        break;
+      }
+    }
+    if (!resetCollision) {
+      try {
+        const treeFiles = gitRaw(['--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', sha], repoRoot)
+          .split('\0')
+          .filter(Boolean)
+          .map((p) => (IS_CASE_INSENSITIVE_FS ? p.toLowerCase() : p));
+        for (const fb of failedBackups) {
+          const cmp = IS_CASE_INSENSITIVE_FS ? fb.file.toLowerCase() : fb.file;
+          if (
+            treeFiles.some(
+              (tf) => tf === cmp || tf.startsWith(`${cmp}/`) || cmp.startsWith(`${tf}/`)
+            )
+          ) {
+            resetCollision = true;
+            break;
+          }
+        }
+      } catch {
+        resetCollision = true;
+      }
+    }
+  }
+
+  let resetErr = null;
+  if (!resetCollision) {
+    try {
+      git(['reset', '--hard', sha], repoRoot);
+    } catch (err) {
+      resetErr = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   // Only prune empty leftover untracked directories when ZERO untracked files remain and ZERO backups failed.
-  if (failedBackups.length === 0) {
-    const remaining = getWorkingTreeEntries(repoRoot).untracked;
-    if (remaining.length === 0) {
-      git(['clean', '-fd'], repoRoot);
+  if (failedBackups.length === 0 && !resetErr) {
+    try {
+      const remaining = getWorkingTreeEntries(repoRoot).untracked;
+      if (remaining.length === 0) {
+        git(['clean', '-fd'], repoRoot);
+      }
+    } catch {
+      // verified below via postEntries
     }
   }
 
   // Post-rollback verification: never report rollback succeeded without checking HEAD & working tree.
-  const postHead = git(['rev-parse', 'HEAD'], repoRoot);
-  const postEntries = getWorkingTreeEntries(repoRoot);
+  let postHead = '';
+  let postEntries = { all: [], untracked: [], stagedNew: [], tracked: [] };
+  try {
+    postHead = git(['rev-parse', 'HEAD'], repoRoot);
+    postEntries = getWorkingTreeEntries(repoRoot);
+  } catch {
+    // leave empty -> rollbackVerified will be false
+  }
   const headMatches = postHead === sha;
   const trackedClean = postEntries.tracked.length === 0;
   const untrackedClean = postEntries.untracked.length === 0;
-  const rollbackVerified = headMatches && trackedClean && failedBackups.length === 0 && untrackedClean;
+  const rollbackVerified =
+    !resetCollision && !resetErr && headMatches && trackedClean && failedBackups.length === 0 && untrackedClean;
 
   return {
     backupDir: backedUp.length > 0 ? backupDir : null,
@@ -1014,6 +1410,7 @@ function safeRevertTo(repoRoot, sha) {
     rollbackVerified,
     headMatches,
     trackedClean,
+    untrackedClean,
     remainingTracked: postEntries.tracked,
     remainingUntracked: postEntries.untracked
   };
@@ -1037,15 +1434,6 @@ function getNumstat(repoRoot, fromRef, toRef) {
   return { added, deleted, net: added - deleted, filesChanged };
 }
 
-function parseListFlag(value) {
-  if (!value) return [];
-  const items = Array.isArray(value) ? value : [value];
-  return items
-    .flatMap((v) => String(v).split(','))
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
 const ALLOWED_FLAGS_BY_CMD = {
   scan: new Set(['help', 'version', 'json', 'no-cache', 'diff', 'mode', 'verify', 'clean', 'protect', 'timeout']),
   init: new Set(['help', 'version', 'mode', 'verify', 'clean', 'protect', 'timeout', 'allow-detached']),
@@ -1053,12 +1441,29 @@ const ALLOWED_FLAGS_BY_CMD = {
   skip: new Set(['help', 'version', 'target', 'reason']),
   status: new Set(['help', 'version']),
   receipt: new Set(['help', 'version', 'json', 'close', 'no-history']),
+  board: new Set(['help', 'version', 'input', 'out', 'no-open']),
   abort: new Set(['help', 'version'])
 };
+
+const BOOLEAN_FLAGS = new Set([
+  'help',
+  'version',
+  'json',
+  'no-cache',
+  'allow-detached',
+  'close',
+  'no-history',
+  'no-open'
+]);
+
+const OPTIONAL_VALUE_FLAGS = new Set(['diff']);
 
 function parseFlags(argv) {
   const flags = {};
   const addFlag = (key, val) => {
+    if (BOOLEAN_FLAGS.has(key) && key in flags) {
+      fail(`Flag "--${key}" cannot be specified more than once.`, 2);
+    }
     if (key in flags) {
       flags[key] = Array.isArray(flags[key]) ? [...flags[key], val] : [flags[key], val];
     } else {
@@ -1076,13 +1481,35 @@ function parseFlags(argv) {
       const eqIdx = body.indexOf('=');
       if (eqIdx !== -1) {
         const key = body.slice(0, eqIdx);
-        const val = body.slice(eqIdx + 1);
-        addFlag(key, val);
+        const rawVal = body.slice(eqIdx + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          const lower = rawVal.trim().toLowerCase();
+          if (lower === 'true' || lower === '1') addFlag(key, true);
+          else if (lower === 'false' || lower === '0') addFlag(key, false);
+          else fail(`Invalid boolean value "${rawVal}" for flag "--${key}".`, 2);
+        } else {
+          addFlag(key, rawVal);
+        }
+      } else if (BOOLEAN_FLAGS.has(body)) {
+        addFlag(body, true);
+      } else if (OPTIONAL_VALUE_FLAGS.has(body)) {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith('--') || next === '-h' || next === '-v') {
+          addFlag(body, true);
+        } else {
+          i += 1;
+          addFlag(body, next);
+        }
       } else {
         const next = argv[i + 1];
-        const val = !next || next.startsWith('--') ? true : (i++, next);
-        addFlag(body, val);
+        if (next === undefined || next.startsWith('--') || next === '-h' || next === '-v') {
+          fail(`Flag "--${body}" requires a value.`, 2);
+        }
+        i += 1;
+        addFlag(body, next);
       }
+    } else if (token.startsWith('-') && token.length > 1) {
+      fail(`Unknown short flag "${token}". Run with --help for usage.`, 2);
     }
   }
   return flags;
@@ -1098,6 +1525,12 @@ function assertAllowedFlags(cmd, flags) {
   }
 }
 
+function shellQuoteIfNeeded(arg) {
+  const s = String(arg ?? '');
+  if (!s || /^[A-Za-z0-9_./:-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
 function makeTimestamp() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -1109,7 +1542,7 @@ function makeTimestamp() {
 
 function undoCommandsFor(session) {
   const target = session.baseDetached ? session.baseSha : session.baseBranch;
-  return [`git checkout ${target}`, `git branch -D ${session.cutBranch}`];
+  return [`git checkout ${shellQuoteIfNeeded(target)}`, `git branch -D ${shellQuoteIfNeeded(session.cutBranch)}`];
 }
 
 function appendHistoryEntry(repoRoot, session, totalLoc) {
@@ -1234,6 +1667,7 @@ const REGEX_PREFIX_WORDS = new Set([
   'return',
   'throw',
   'case',
+  'default',
   'in',
   'of',
   'typeof',
@@ -1247,16 +1681,22 @@ const REGEX_PREFIX_WORDS = new Set([
   'instanceof'
 ]);
 
+const CONTROL_PAREN_WORDS = new Set(['if', 'while', 'for', 'with']);
+
 function stripJsComments(source) {
   const len = source.length;
   let out = '';
   let i = 0;
   let lastSig = '';
   let lastWord = '';
+  let prevWord = '';
+  let canRegexAfterParen = false;
+  const parenControlStack = [];
   const templateBraceDepths = [];
 
   const canStartRegex = () => {
     if (!lastSig) return true;
+    if (lastSig === ')' && canRegexAfterParen) return true;
     if ('(,=:[!&|?;{}+-*%^~<>'.includes(lastSig)) return true;
     if (REGEX_PREFIX_WORDS.has(lastWord)) return true;
     return false;
@@ -1265,6 +1705,11 @@ function stripJsComments(source) {
   const scanTemplateBody = () => {
     while (i < len) {
       const ch = source[i];
+      if (ch === '\\' && source[i + 1] === '\r' && source[i + 2] === '\n') {
+        out += '\\\r\n';
+        i += 3;
+        continue;
+      }
       if (ch === '\\' && i + 1 < len) {
         out += ch + source[i + 1];
         i += 2;
@@ -1274,14 +1719,18 @@ function stripJsComments(source) {
         out += ch;
         i += 1;
         lastSig = '`';
+        prevWord = lastWord;
         lastWord = '';
+        canRegexAfterParen = false;
         return;
       }
       if (ch === '$' && source[i + 1] === '{') {
         out += '${';
         i += 2;
         lastSig = '{';
+        prevWord = lastWord;
         lastWord = '';
+        canRegexAfterParen = false;
         templateBraceDepths.push(0);
         return;
       }
@@ -1294,13 +1743,18 @@ function stripJsComments(source) {
     const ch = source[i];
     const next = source[i + 1];
 
-    // Single- or double-quoted string literal
+    // Single- or double-quoted string literal (handles CRLF line continuations)
     if (ch === "'" || ch === '"') {
       const quote = ch;
       out += ch;
       i += 1;
       while (i < len) {
         const c = source[i];
+        if (c === '\\' && source[i + 1] === '\r' && source[i + 2] === '\n') {
+          out += '\\\r\n';
+          i += 3;
+          continue;
+        }
         if (c === '\\' && i + 1 < len) {
           out += c + source[i + 1];
           i += 2;
@@ -1311,7 +1765,9 @@ function stripJsComments(source) {
         if (c === quote || c === '\n') break;
       }
       lastSig = quote;
+      prevWord = lastWord;
       lastWord = '';
+      canRegexAfterParen = false;
       continue;
     }
 
@@ -1361,8 +1817,8 @@ function stripJsComments(source) {
       continue;
     }
 
-    // Regex literal `/.../flags` (never treat adjacent JSX closing tags `</Tag>` or `</>` as regex)
-    if (ch === '/' && next && next !== '/' && next !== '*' && source[i - 1] !== '<' && canStartRegex()) {
+    // Regex literal `/.../flags` (never treat JSX closing `</Tag>`, `</>` or self-closing `/>` as regex)
+    if (ch === '/' && next && next !== '/' && next !== '*' && next !== '>' && source[i - 1] !== '<' && canStartRegex()) {
       out += ch;
       i += 1;
       let inClass = false;
@@ -1381,11 +1837,13 @@ function stripJsComments(source) {
         if (c === '\n') break;
       }
       lastSig = '/';
+      prevWord = lastWord;
       lastWord = '';
+      canRegexAfterParen = false;
       continue;
     }
 
-    // Identifiers (for keyword regex-prefix detection)
+    // Identifiers (property names after `.` like `obj.in` are NOT keyword regex prefixes)
     if (/[A-Za-z_$]/.test(ch)) {
       let word = ch;
       i += 1;
@@ -1394,14 +1852,28 @@ function stripJsComments(source) {
         i += 1;
       }
       out += word;
+      const isMemberProp = lastSig === '.';
+      prevWord = lastWord;
+      lastWord = isMemberProp ? '' : word;
       lastSig = word[word.length - 1];
-      lastWord = word;
+      canRegexAfterParen = false;
       continue;
     }
 
     out += ch;
     if (!/\s/.test(ch)) {
+      if (ch === '(') {
+        const isControlParen =
+          CONTROL_PAREN_WORDS.has(lastWord) || (lastWord === 'await' && prevWord === 'for');
+        parenControlStack.push(isControlParen);
+        canRegexAfterParen = false;
+      } else if (ch === ')') {
+        canRegexAfterParen = Boolean(parenControlStack.pop());
+      } else {
+        canRegexAfterParen = false;
+      }
       lastSig = ch;
+      prevWord = lastWord;
       lastWord = '';
     }
     i += 1;
@@ -1412,6 +1884,10 @@ function stripJsComments(source) {
 
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function identifierRegex(name, flags = '') {
+  return new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(name)}(?![A-Za-z0-9_$])`, flags);
 }
 
 function lineNumberAt(text, index) {
@@ -1456,11 +1932,18 @@ function isPackagedFile(rel, pkgObj) {
 }
 
 function resolveRelativeModule(scanRoot, fromRel, spec, codeFileSet) {
-  if (!spec || (!spec.startsWith('./') && !spec.startsWith('../'))) return null;
+  if (!spec || (spec !== '.' && spec !== '..' && !spec.startsWith('./') && !spec.startsWith('../'))) return null;
   const fromDir = dirname(resolve(scanRoot, fromRel));
   const rawTarget = resolve(fromDir, spec);
   const relRaw = relative(scanRoot, rawTarget).replace(/\\/g, '/');
-  if (codeFileSet.has(relRaw)) return relRaw;
+  if (relRaw.startsWith('..')) return null;
+  if (relRaw && codeFileSet.has(relRaw)) return relRaw;
+  if (!relRaw || relRaw === '.') {
+    for (const idx of ['index.ts', 'index.tsx', 'index.mts', 'index.cts', 'index.js', 'index.jsx', 'index.mjs', 'index.cjs']) {
+      if (codeFileSet.has(idx)) return idx;
+    }
+    return null;
+  }
   const noExt = relRaw.replace(/\.(js|jsx|mjs|cjs|ts|tsx|mts|cts)$/, '');
   const tryExts = [
     '.ts',
@@ -1473,8 +1956,12 @@ function resolveRelativeModule(scanRoot, fromRel, spec, codeFileSet) {
     '.cjs',
     '/index.ts',
     '/index.tsx',
+    '/index.mts',
+    '/index.cts',
     '/index.js',
-    '/index.mjs'
+    '/index.jsx',
+    '/index.mjs',
+    '/index.cjs'
   ];
   for (const ext of tryExts) {
     const cand = `${noExt}${ext}`;
@@ -1543,9 +2030,11 @@ function scanJsBuiltIn(
   configText,
   fileCandidates,
   exportCandidates,
-  lintFindings
+  lintFindings,
+  isProtected = () => false
 ) {
-  const nonTestCode = srcRecords.filter((r) => !TEST_OR_CONFIG_FILE_RE.test(r.rel));
+  const nonTestCode = srcRecords.filter((r) => !TEST_OR_CONFIG_FILE_RE.test(r.rel) && !isProtected(r.rel));
+  const strippedByRel = new Map(srcRecords.map((r) => [r.rel, r.stripped]));
   const pkgEntries = parsePackageEntryHints(pkgObj);
   const dynamicLookup = trapIndex.hasDynamicLookup;
   const flaggedFiles = new Set();
@@ -1556,24 +2045,26 @@ function scanJsBuiltIn(
     return pkgEntries.some((e) => e.includes(rel) || e.includes(base) || (stem.length > 2 && e.includes(`/${stem}.`)));
   };
 
-  // 1a. Orphan file check across ALL tracked text files (code, tests, manifests, workflows, docs)
+  // 1a. Orphan file check across resolved import graph AND ALL tracked text files
+  //     (using comment-stripped JS/TS code so commented-out imports never hide dead files)
   for (const rec of nonTestCode) {
     const rel = rec.rel;
     const base = basename(rel);
     const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
     const escStem = escapeRegExp(stem);
-    const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`./]${escStem}(?:\\.[a-z]+)?['"\`]?`) : null;
+    const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`/]${escStem}(?:\\.[a-z0-9]+)?(?=['"\`/?#\\s]|$)`) : null;
 
-    let hasRuntimeRef = matchesPkgEntry(rel);
+    let hasRuntimeRef = matchesPkgEntry(rel) || (jsImportGraph.importedByMap.get(rel)?.size ?? 0) > 0;
     const docRefs = [];
 
     if (!hasRuntimeRef) {
       for (const [other, content] of textMap.entries()) {
         if (other === rel) continue;
+        const searchable = strippedByRel.get(other) ?? content;
         const matched =
-          content.includes(rel) ||
-          content.includes(base) ||
-          (stemRefRe !== null && stemRefRe.test(content));
+          searchable.includes(rel) ||
+          searchable.includes(base) ||
+          (stemRefRe !== null && stemRefRe.test(searchable));
         if (!matched) continue;
         if (other.endsWith('.md') || other.startsWith('docs/')) {
           docRefs.push(other);
@@ -1619,29 +2110,42 @@ function scanJsBuiltIn(
     if (comp.length < 2) continue;
     const compSet = new Set(comp);
 
-    // A cycle component is isolated ONLY if ZERO files outside `comp` reference any member,
-    // and ZERO members are entrypoints, packaged files, shebang CLIs, or trap targets.
+    // A cycle component is isolated ONLY if ZERO files outside `comp` reference any member
+    // (including via barrel index.ts imports!), and ZERO members are entrypoints, packaged files,
+    // shebang CLIs, or direct trap targets.
     let hasExternalCaller = false;
+    const globalHints = new Set();
     for (const rel of comp) {
       if (flaggedFiles.has(rel)) {
         hasExternalCaller = true;
         break;
       }
+      for (const caller of jsImportGraph.importedByMap.get(rel) ?? []) {
+        if (!compSet.has(caller)) {
+          hasExternalCaller = true;
+          break;
+        }
+      }
+      if (hasExternalCaller) break;
       const contentSelf = textMap.get(rel) ?? '';
       if (matchesPkgEntry(rel) || isPackagedFile(rel, pkgObj) || contentSelf.startsWith('#!')) {
         hasExternalCaller = true;
         break;
       }
-      if (detectJsTrapHints(scanRoot, rel, trapIndex, pkgRaw, configText).length > 0) {
+      const trapHints = detectJsTrapHints(scanRoot, rel, trapIndex, pkgRaw, configText);
+      const directTraps = trapHints.filter((h) => !GLOBAL_DYNAMIC_HINT_RE.test(h));
+      if (directTraps.length > 0) {
         hasExternalCaller = true;
         break;
       }
+      for (const gh of trapHints) globalHints.add(gh);
       const base = basename(rel);
       const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
-      const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`./]${escapeRegExp(stem)}(?:\\.[a-z]+)?['"\`]?`) : null;
+      const stemRefRe = stem.length >= 2 ? new RegExp(`['"\`/]${escapeRegExp(stem)}(?:\\.[a-z0-9]+)?(?=['"\`/?#\\s]|$)`) : null;
       for (const [other, oc] of textMap.entries()) {
         if (compSet.has(other)) continue;
-        if (oc.includes(rel) || oc.includes(base) || (stemRefRe !== null && stemRefRe.test(oc))) {
+        const searchable = strippedByRel.get(other) ?? oc;
+        if (searchable.includes(rel) || searchable.includes(base) || (stemRefRe !== null && stemRefRe.test(searchable))) {
           hasExternalCaller = true;
           break;
         }
@@ -1654,10 +2158,11 @@ function scanJsBuiltIn(
       for (const rel of sorted) {
         flaggedFiles.add(rel);
         const peers = sorted.filter((p) => p !== rel).join(', ');
+        const hints = [`Isolated mutual cycle with ${peers} (0 external references)`, ...globalHints];
         fileCandidates.push({
           file: rel,
-          classification: 'candidate-dead',
-          hints: [`Isolated mutual cycle with ${peers} (0 external references)`]
+          classification: globalHints.size > 0 ? 'needs-review' : 'candidate-dead',
+          hints
         });
       }
     }
@@ -1671,42 +2176,44 @@ function scanJsBuiltIn(
   const localFnRe = /^(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm;
 
   for (const rec of nonTestCode) {
-    const raw = rec.content;
     const stripped = rec.stripped;
 
     // 2a. Unused runtime exports (only flag when 0 external refs AND 0 internal uses after declaration)
     const exportedSyms = new Map(); // name -> line
+    const cjsExportedNames = new Set();
     exportDeclRe.lastIndex = 0;
     let m;
     while ((m = exportDeclRe.exec(stripped)) !== null) {
-      const rawMatch = raw.match(new RegExp(`^\\s*export\\s+(?:async\\s+)?(?:function|const|let|var|class)\\s+${escapeRegExp(m[1])}\\b`, 'm'));
-      exportedSyms.set(m[1], rawMatch ? lineNumberAt(raw, rawMatch.index) : 1);
+      exportedSyms.set(m[1], lineNumberAt(stripped, m.index));
     }
     cjsExportsRe.lastIndex = 0;
     while ((m = cjsExportsRe.exec(stripped)) !== null) {
       const baseLine = lineNumberAt(stripped, m.index);
       for (const part of m[1].split(',')) {
         const key = part.trim().split(/[\s:]/)[0];
-        if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) && !exportedSyms.has(key)) {
-          exportedSyms.set(key, baseLine);
+        if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)) {
+          cjsExportedNames.add(key);
+          if (!exportedSyms.has(key)) {
+            exportedSyms.set(key, baseLine);
+          }
         }
       }
     }
 
     for (const [sym, line] of exportedSyms.entries()) {
-      const wordRe = new RegExp(`\\b${escapeRegExp(sym)}\\b`);
+      const wordRe = identifierRegex(sym);
       let externalRef = false;
       for (const [other, oc] of textMap.entries()) {
         if (other === rec.rel) continue;
-        if (wordRe.test(oc)) {
+        const searchable = strippedByRel.get(other) ?? oc;
+        if (wordRe.test(searchable)) {
           externalRef = true;
           break;
         }
       }
       if (!externalRef) {
-        const selfMatches = (stripped.match(new RegExp(`\\b${escapeRegExp(sym)}\\b`, 'g')) ?? []).length;
-        const isCjsListed = new RegExp(`module\\.exports\\s*=\\s*\\{[\\s\\S]*?\\b${escapeRegExp(sym)}\\b`).test(stripped);
-        const minSelf = isCjsListed ? 2 : 1;
+        const selfMatches = (stripped.match(identifierRegex(sym, 'g')) ?? []).length;
+        const minSelf = cjsExportedNames.has(sym) ? 2 : 1;
         if (selfMatches <= minSelf) {
           const expHints = [];
           if (matchesPkgEntry(rec.rel)) {
@@ -1743,7 +2250,7 @@ function scanJsBuiltIn(
           });
         for (const name of names) {
           if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || name.startsWith('_')) continue;
-          const count = (stripped.match(new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g')) ?? []).length;
+          const count = (stripped.match(identifierRegex(name, 'g')) ?? []).length;
           if (count <= 1) {
             lintFindings.push({
               file: rec.rel,
@@ -1762,10 +2269,9 @@ function scanJsBuiltIn(
     while ((m = localFnRe.exec(stripped)) !== null) {
       const name = m[1];
       if (exportedSyms.has(name) || name.startsWith('_')) continue;
-      const count = (stripped.match(new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g')) ?? []).length;
+      const count = (stripped.match(identifierRegex(name, 'g')) ?? []).length;
       if (count <= 1) {
-        const rawMatch = raw.match(new RegExp(`^(?:async\\s+)?function\\s+${escapeRegExp(name)}\\s*\\(`, 'm'));
-        const line = rawMatch ? lineNumberAt(raw, rawMatch.index) : 1;
+        const line = lineNumberAt(stripped, m.index);
         lintFindings.push({
           file: rec.rel,
           line,
@@ -1785,9 +2291,11 @@ function buildJsTrapIndex(scanRoot, srcRecords) {
   const dynImports = [];
   const globalDynamicCallers = [];
   let hasDynamicLookup = false;
-  const dynamicLookupRe = /\[[^\]]*\$\{|\[[^\]]*\+/;
+  // Require template interpolation or string concatenation inside `[...]` so numeric `arr[i + 1]` is not treated as dynamic dispatch.
+  const dynamicLookupRe = /\[[^\]]*(?:\$\{|['"`][^\]'"]*['"`]\s*\+|\+\s*['"`])/;
 
   for (const rec of srcRecords) {
+    if (TEST_OR_CONFIG_FILE_RE.test(rec.rel)) continue;
     const stripped = rec.stripped;
     if (!hasDynamicLookup && dynamicLookupRe.test(stripped)) {
       hasDynamicLookup = true;
@@ -1798,15 +2306,21 @@ function buildJsTrapIndex(scanRoot, srcRecords) {
     for (const m of stripped.matchAll(/import\s*\(\s*`([^`]*\$\{[^}]+\}[^`]*)`\s*\)/g)) {
       const tpl = m[1];
       const callerDir = dirname(rec.rel);
-      const targetDir = tpl.startsWith('./')
-        ? callerDir
-        : resolve(scanRoot, callerDir, dirname(tpl.replace(/\$\{[^}]+\}/g, 'x')));
-      const normTargetDir = targetDir.startsWith(scanRoot)
-        ? relative(scanRoot, targetDir).replace(/\\/g, '/')
-        : targetDir.replace(/\\/g, '/');
-      dynImports.push({ rel: rec.rel, tpl, normTargetDir });
+      const placeholderPath = tpl.replace(/\$\{[^}]+\}/g, '__PROVEDEAD_DYN__');
+      const rawDir = dirname(placeholderPath);
+      const hasDynamicDirSegment = rawDir.includes('__PROVEDEAD_DYN__');
+      let staticPrefix = rawDir;
+      if (hasDynamicDirSegment) {
+        const segs = rawDir.split('/');
+        const idx = segs.findIndex((s) => s.includes('__PROVEDEAD_DYN__'));
+        staticPrefix = idx > 0 ? segs.slice(0, idx).join('/') : '.';
+      }
+      const targetDir = resolve(scanRoot, callerDir, staticPrefix);
+      const normRel = relative(scanRoot, targetDir).replace(/\\/g, '/');
+      const normTargetDir = normRel === '' ? '.' : normRel;
+      dynImports.push({ rel: rec.rel, tpl, normTargetDir, recursive: hasDynamicDirSegment });
     }
-    if (!TEST_OR_CONFIG_FILE_RE.test(rec.rel) && /(?:import\.meta\.glob|require\.context)\s*\(/.test(stripped)) {
+    if (/(?:import\.meta\.glob|require\.context)\s*\(/.test(stripped)) {
       globalDynamicCallers.push(rec.rel);
     }
   }
@@ -1826,7 +2340,7 @@ function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText
   if (configJsonText && new RegExp(`["']${escStem}["']`).test(configJsonText)) {
     hints.push('Filename stem appears in config/*.json (possible config-driven dispatch)');
   }
-  if (NEXTJS_CONVENTION_FILE_RE.test(norm)) {
+  if (isNextJsConventionFile(norm)) {
     hints.push('Matches framework file-convention entrypoint (Next.js/App Router)');
   }
 
@@ -1838,7 +2352,10 @@ function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText
   }
   for (const d of trapIndex.dynImports) {
     if (d.rel === norm) continue;
-    if (d.normTargetDir === dir || d.tpl.includes(`/${basename(dir)}/`)) {
+    const matchesTarget =
+      d.normTargetDir === dir ||
+      (d.recursive && (d.normTargetDir === '.' || dir.startsWith(`${d.normTargetDir}/`)));
+    if (matchesTarget) {
       hints.push(`Dynamic template import(\`${d.tpl}\`) in ${d.rel} targets ${dir}/`);
     }
   }
@@ -1849,7 +2366,11 @@ function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText
   return Array.from(new Set(hints));
 }
 
-async function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
+function isAnalyzerWorking(v) {
+  return Boolean(v?.available && !v?.parseError && !v?.error && !v?.timedOut);
+}
+
+async function scanPython(scanRoot, analyzers, lintFindings, exportCandidates, isProtected = () => false) {
   const pyFiles = collectTextFiles(scanRoot, ['.py']);
   const corpus = pyFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
   const hasDynamicImport = /importlib\.import_module|__import__/.test(corpus);
@@ -1857,44 +2378,85 @@ async function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   if (commandExists('ruff')) {
     const res = await runVerifyCommand(['ruff', 'check', '--select', 'F401,F841', '--output-format', 'json', '.'], scanRoot, 60);
     analyzers.ruff = { available: true, exitCode: res.status };
-    try {
-      const items = JSON.parse(res.stdout || '[]');
-      for (const it of items) {
-        const rel = relative(scanRoot, it.filename).replace(/\\/g, '/');
-        const hints = [];
-        if (rel.endsWith('__init__.py')) hints.push('Re-export in __init__.py — check public package API');
-        if (it.code === 'F841') hints.push('Check for side effects on right-hand call before deleting line');
-        lintFindings.push({
-          file: rel,
-          line: it.location?.row ?? 1,
-          rule: `ruff:${it.code}`,
-          message: it.message,
-          hints
-        });
+    if (res.timedOut) {
+      analyzers.ruff.timedOut = true;
+      analyzers.ruff.error = true;
+    } else if (res.status >= 2 || (!res.stdout.trim() && res.status !== 0)) {
+      analyzers.ruff.error = true;
+    } else {
+      try {
+        const items = JSON.parse(stripAnsi(res.stdout || '[]'));
+        if (!Array.isArray(items)) {
+          analyzers.ruff.parseError = true;
+        } else {
+          for (const it of items) {
+            const rel = relative(scanRoot, it.filename).replace(/\\/g, '/');
+            if (isProtected(rel)) continue;
+            const hints = [];
+            if (rel.endsWith('__init__.py')) hints.push('Re-export in __init__.py — check public package API');
+            if (it.code === 'F841') {
+              let hasCall = true;
+              try {
+                const srcLine = (readFileSync(it.filename, 'utf8').split(/\r?\n/)[(it.location?.row ?? 1) - 1] ?? '').trim();
+                hasCall = /\(|await\b/.test(srcLine);
+              } catch {
+                // default to conservative hint when unreadable
+              }
+              if (hasCall) hints.push('Check for side effects on right-hand call before deleting line');
+            }
+            lintFindings.push({
+              file: rel,
+              line: it.location?.row ?? 1,
+              rule: `ruff:${it.code}`,
+              message: it.message,
+              hints
+            });
+          }
+        }
+      } catch {
+        analyzers.ruff.parseError = true;
       }
-    } catch {
-      analyzers.ruff.parseError = true;
     }
   } else {
     analyzers.ruff = { available: false };
   }
 
   if (commandExists('vulture')) {
-    const res = await runVerifyCommand(['vulture', '.', '--min-confidence', '80'], scanRoot, 60);
+    const res = await runVerifyCommand(
+      [
+        'vulture',
+        '.',
+        '--min-confidence',
+        '80',
+        '--exclude',
+        '.venv,venv,node_modules,dist,build,.git,__pycache__,migrations,alembic,tests,test'
+      ],
+      scanRoot,
+      60
+    );
     analyzers.vulture = { available: true, exitCode: res.status };
-    for (const line of (res.stdout || '').split(/\r?\n/)) {
-      const m = line.match(/^(.+?):(\d+):\s+unused\s+(\w+)\s+'([^']+)'/);
-      if (m) {
-        const hints = [];
-        if (hasDynamicImport) hints.push('Repo uses importlib.import_module / __import__');
-        exportCandidates.push({
-          file: m[1].replace(/\\/g, '/'),
-          line: Number(m[2]),
-          name: m[4],
-          kind: m[3],
-          classification: hints.length ? 'likely-trap' : 'candidate-dead',
-          hints
-        });
+    if (res.timedOut) {
+      analyzers.vulture.timedOut = true;
+      analyzers.vulture.error = true;
+    } else if (res.status === 2 || (res.status !== 0 && res.status !== 3 && !res.stdout.trim())) {
+      analyzers.vulture.error = true;
+    } else {
+      for (const line of (res.stdout || '').split(/\r?\n/)) {
+        const m = line.match(/^(.+?):(\d+):\s+unused\s+(\w+)\s+'([^']+)'/);
+        if (m) {
+          const rel = m[1].replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+          if (isProtected(rel)) continue;
+          const hints = [];
+          if (hasDynamicImport) hints.push('Repo uses importlib.import_module / __import__');
+          exportCandidates.push({
+            file: rel,
+            line: Number(m[2]),
+            name: m[4],
+            kind: m[3],
+            classification: hints.length ? 'likely-trap' : 'candidate-dead',
+            hints
+          });
+        }
       }
     }
   } else {
@@ -1902,18 +2464,38 @@ async function scanPython(scanRoot, analyzers, lintFindings, exportCandidates) {
   }
 }
 
-async function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
-  const goFiles = collectTextFiles(scanRoot, ['.go']);
+async function scanGo(scanRoot, analyzers, exportCandidates, lintFindings, isProtected = () => false) {
+  const goFiles = collectTextFiles(scanRoot, ['.go']).filter((f) => !/_test\.go$/i.test(f));
   const corpus = goFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
   const hasReflect = /reflect\.ValueOf|MethodByName|\/\/go:embed/.test(corpus);
 
   if (commandExists('go')) {
     const res = await runVerifyCommand(['go', 'vet', './...'], scanRoot, 90);
     analyzers.goVet = { available: true, exitCode: res.status };
-    for (const line of `${res.stdout}\n${res.stderr}`.split(/\r?\n/)) {
-      const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s+(.+)$/);
-      if (m) {
-        lintFindings.push({ file: m[1], line: Number(m[2]), rule: 'go-vet', message: m[3], hints: [] });
+    let rawMatches = 0;
+    if (res.timedOut) {
+      analyzers.goVet.timedOut = true;
+      analyzers.goVet.error = true;
+    } else {
+      const combined = `${res.stdout}\n${res.stderr}`;
+      const isBuildFailure =
+        res.status !== 0 &&
+        /(?:^#\s+\S|:\d+:\d+:\s+(?:undefined:|syntax error|cannot use|imported and not used|build failed))/m.test(res.stderr || '');
+      if (isBuildFailure) {
+        analyzers.goVet.error = true;
+      } else {
+        for (const line of combined.split(/\r?\n/)) {
+          const m = line.match(/^([^:\s]+\.go):(\d+):(?:\d+:)?\s+(.+)$/);
+          if (m) {
+            rawMatches += 1;
+            const rel = m[1].replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+            if (isProtected(rel)) continue;
+            lintFindings.push({ file: rel, line: Number(m[2]), rule: 'go-vet', message: m[3], hints: [] });
+          }
+        }
+        if (res.status !== 0 && rawMatches === 0) {
+          analyzers.goVet.error = true;
+        }
       }
     }
   } else {
@@ -1923,20 +2505,29 @@ async function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   if (commandExists('deadcode')) {
     const res = await runVerifyCommand(['deadcode', './...'], scanRoot, 90);
     analyzers.deadcode = { available: true, exitCode: res.status };
-    for (const line of (res.stdout || '').split(/\r?\n/)) {
-      const m = line.match(/^([^:\s]+\.go):(\d+):\d+:\s+unreachable func:\s+(.+)$/);
-      if (m) {
-        const hints = [];
-        if (hasReflect) hints.push('Repo uses reflection or //go:embed — verify dynamic callers');
-        if (/^[A-Z]/.test(m[3])) hints.push('Exported Go identifier — check external module consumers');
-        exportCandidates.push({
-          file: m[1].replace(/\\/g, '/'),
-          line: Number(m[2]),
-          name: m[3],
-          kind: 'func',
-          classification: hints.length ? 'likely-trap' : 'candidate-dead',
-          hints
-        });
+    if (res.timedOut) {
+      analyzers.deadcode.timedOut = true;
+      analyzers.deadcode.error = true;
+    } else if (res.status !== 0 && !res.stdout.trim()) {
+      analyzers.deadcode.error = true;
+    } else {
+      for (const line of (res.stdout || '').split(/\r?\n/)) {
+        const m = line.match(/^([^:\s]+\.go):(\d+):\d+:\s+unreachable func:\s+(.+)$/);
+        if (m) {
+          const rel = m[1].replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+          if (isProtected(rel)) continue;
+          const hints = [];
+          if (hasReflect) hints.push('Repo uses reflection or //go:embed — verify dynamic callers');
+          if (/(?:^|\.)[A-Z]/.test(m[3])) hints.push('Exported Go identifier — check external module consumers');
+          exportCandidates.push({
+            file: rel,
+            line: Number(m[2]),
+            name: m[3],
+            kind: 'func',
+            classification: hints.length ? 'likely-trap' : 'candidate-dead',
+            hints
+          });
+        }
       }
     }
   } else {
@@ -1944,13 +2535,22 @@ async function scanGo(scanRoot, analyzers, exportCandidates, lintFindings) {
   }
 }
 
-async function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
+async function scanRust(scanRoot, analyzers, exportCandidates, lintFindings, isProtected = () => false) {
   if (!commandExists('cargo')) {
     analyzers.cargoCheck = { available: false };
     return;
   }
   const res = await runVerifyCommand(['cargo', 'check', '--all-targets', '--message-format=json'], scanRoot, 120);
   analyzers.cargoCheck = { available: true, exitCode: res.status };
+  if (res.timedOut) {
+    analyzers.cargoCheck.timedOut = true;
+    analyzers.cargoCheck.error = true;
+    return;
+  }
+  if (res.status !== 0) {
+    analyzers.cargoCheck.error = true;
+    return;
+  }
   for (const line of (res.stdout || '').split(/\r?\n/)) {
     if (!line.startsWith('{')) continue;
     try {
@@ -1959,10 +2559,20 @@ async function scanRust(scanRoot, analyzers, exportCandidates, lintFindings) {
       if (code === 'dead_code' || code === 'unused_imports' || code === 'unused_variables') {
         const span = msg.message.spans?.[0];
         if (!span) continue;
-        const rel = span.file_name.replace(/\\/g, '/');
+        const rawFile = span.file_name.replace(/\\/g, '/');
+        const rel = isAbsolute(rawFile) ? relative(scanRoot, rawFile).replace(/\\/g, '/') : rawFile.replace(/^(?:\.\/)+/, '');
+        if (isProtected(rel)) continue;
         const hints = [];
-        const text = (span.text?.[0]?.text ?? '').trim();
-        if (/no_mangle|extern\s+"C"|cfg\(/.test(text)) {
+        let contextText = (span.text?.[0]?.text ?? '').trim();
+        try {
+          const fileLines = readFileSync(resolve(scanRoot, rel), 'utf8').split(/\r?\n/);
+          const startIdx = Math.max(0, (span.line_start ?? 1) - 4);
+          const endIdx = Math.min(fileLines.length, span.line_start ?? 1);
+          contextText = `${fileLines.slice(startIdx, endIdx).join('\n')}\n${contextText}`;
+        } catch {
+          // fall back to span.text only
+        }
+        if (/no_mangle|export_name|extern\s+"C"|cfg\(/.test(contextText)) {
           hints.push('Feature-gated or FFI item — check Cargo features / targets before cutting');
         }
         if (code === 'dead_code') {
@@ -1999,7 +2609,7 @@ function buildJsImportGraph(scanRoot, srcRecords) {
     importedByMap.set(r.rel, new Set());
   }
   const importSpecRe =
-    /(?:(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\))/g;
+    /(?:(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\))/g;
   for (const rec of srcRecords) {
     const stripped = rec.stripped ?? stripJsComments(rec.content);
     importSpecRe.lastIndex = 0;
@@ -2019,8 +2629,23 @@ function buildJsImportGraph(scanRoot, srcRecords) {
 const RUNTIME_DISPATCH_PATH_RE =
   /(^|\/)(plugins?|handlers?|webhooks?|jobs?|crons?|tasks?|listeners?|subscribers?|routes?|controllers?|middlewares?|workers?|commands?)\//i;
 
-const NEXTJS_CONVENTION_FILE_RE =
-  /(^|\/)(page|layout|template|loading|error|global-error|not-found|route|default|middleware|proxy|instrumentation|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.[^/]+$/i;
+const JS_TS_EXT_RE = /\.(?:[mc]?[jt]sx?)$/i;
+const NEXTJS_APP_ROUTER_FILE_RE =
+  /(^|\/)(?:src\/)?app\/(?:.*\/)?(?:page|layout|template|loading|error|global-error|not-found|route|default|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.(?:[mc]?[jt]sx?)$/i;
+const NEXTJS_ROOT_CONVENTION_FILE_RE =
+  /^(?:(?:apps|packages)\/[^/]+\/)?(?:src\/)?(?:middleware|proxy|instrumentation)\.(?:[mc]?[jt]sx?)$/i;
+const NEXTJS_PAGES_CONVENTION_FILE_RE =
+  /(^|\/)(?:src\/)?pages\/(?:_app|_document|_error|404|500|api\/.+)\.(?:[mc]?[jt]sx?)$/i;
+
+function isNextJsConventionFile(filePath) {
+  const norm = normalizeRelPath(filePath);
+  if (!JS_TS_EXT_RE.test(norm)) return false;
+  return (
+    NEXTJS_APP_ROUTER_FILE_RE.test(norm) ||
+    NEXTJS_ROOT_CONVENTION_FILE_RE.test(norm) ||
+    NEXTJS_PAGES_CONVENTION_FILE_RE.test(norm)
+  );
+}
 
 const NEXTJS_RESERVED_EXPORTS = new Set([
   'metadata',
@@ -2057,10 +2682,11 @@ const NEXTJS_RESERVED_EXPORTS = new Set([
 
 function isFrameworkReservedExport(filePath, symbolName) {
   const norm = normalizeRelPath(filePath);
+  if (!JS_TS_EXT_RE.test(norm)) return false;
   if (!NEXTJS_RESERVED_EXPORTS.has(symbolName)) return false;
-  if (NEXTJS_CONVENTION_FILE_RE.test(norm)) return true;
+  if (isNextJsConventionFile(norm)) return true;
   if (
-    /(^|\/)(src\/)?pages\//i.test(norm) &&
+    /(^|\/)(?:src\/)?pages\//i.test(norm) &&
     /^(getServerSideProps|getStaticProps|getStaticPaths|config)$/.test(symbolName)
   ) {
     return true;
@@ -2086,16 +2712,22 @@ function classifyConfidence({
 }
 
 function resolveDiffScope(repoRoot, scanRoot, diffFlag) {
-  if (!diffFlag) return null;
+  if (diffFlag === undefined || diffFlag === null || diffFlag === false) return null;
+  if (Array.isArray(diffFlag)) {
+    fail('Flag "--diff" cannot be specified more than once.', 2);
+  }
   let base = null;
-  if (typeof diffFlag === 'string' && diffFlag.trim()) {
+  if (typeof diffFlag === 'string') {
     const requested = diffFlag.trim();
+    if (!requested) {
+      fail('Flag "--diff" requires a non-empty base ref (or omit the value to auto-detect).', 2);
+    }
     if (!gitOk(['rev-parse', '--verify', '--quiet', `${requested}^{commit}`], repoRoot)) {
       fail(`Invalid --diff base ref "${requested}". Provide a valid branch, tag, or commit SHA.`);
     }
     base = requested;
   } else {
-    for (const cand of ['main', 'master']) {
+    for (const cand of ['main', 'master', 'origin/main', 'origin/master']) {
       if (gitOk(['rev-parse', '--verify', '--quiet', `${cand}^{commit}`], repoRoot)) {
         base = cand;
         break;
@@ -2109,22 +2741,29 @@ function resolveDiffScope(repoRoot, scanRoot, diffFlag) {
   }
   if (base) {
     try {
-      const raw = gitRaw(['diff', '--name-only', '-z', `${base}...HEAD`], repoRoot);
+      // Exclude deleted files (--diff-filter=d) so removed files do not appear as diff targets.
+      const raw = gitRaw(['diff', '--name-only', '--diff-filter=d', '-z', `${base}...HEAD`], repoRoot);
       for (const p of raw.split('\0').filter(Boolean)) {
         changedRepoRel.add(normalizeRelPath(p));
       }
-    } catch {
-      // ignore diff error on orphan/unborn branch
+    } catch (err) {
+      console.error(
+        `[provedead] WARNING: git diff against "${base}" failed (possible shallow clone or unrelated history); scoping to working-tree changes only (${err instanceof Error ? err.message : String(err)}).`
+      );
     }
   }
 
   const scanPrefix = relative(repoRoot, scanRoot).replace(/\\/g, '/');
   const scopedFiles = [];
   for (const repoRel of changedRepoRel) {
+    let localRel = null;
     if (!scanPrefix || scanPrefix === '.') {
-      scopedFiles.push(repoRel);
+      localRel = repoRel;
     } else if (repoRel.startsWith(`${scanPrefix}/`)) {
-      scopedFiles.push(repoRel.slice(scanPrefix.length + 1));
+      localRel = repoRel.slice(scanPrefix.length + 1);
+    }
+    if (localRel && existsSync(resolve(scanRoot, localRel))) {
+      scopedFiles.push(localRel);
     }
   }
   scopedFiles.sort();
@@ -2138,7 +2777,9 @@ function resolveDiffScope(repoRoot, scanRoot, diffFlag) {
 function computeScanCacheKey(scanRoot, repoRoot, settings, diffScope = null) {
   const h = createHash('sha256');
   const diffSig = diffScope ? `${diffScope.base}:${diffScope.files.join(',')}` : '';
-  h.update(`${VERSION}\0${scanRoot}\0${settings.ecosystem}\0${settings.packageManager ?? ''}\0${formatVerifyDisplay(settings.verify)}\0${settings.mode}\0${diffSig}\0`);
+  h.update(
+    `${VERSION}\0${scanRoot}\0${settings.ecosystem}\0${settings.packageManager ?? ''}\0${formatVerifyDisplay(settings.verify)}\0${settings.verifySource}\0${settings.mode}\0${settings.timeoutSec}\0${settings.configFound}\0${settings.cleanRaw.join(',')}\0${settings.protect.join(',')}\0${diffSig}\0`
+  );
   try {
     h.update(git(['rev-parse', 'HEAD'], repoRoot));
   } catch {
@@ -2171,7 +2812,26 @@ function computeScanCacheKey(scanRoot, repoRoot, settings, diffScope = null) {
   } catch {
     // ignore
   }
-  for (const name of ['package.json', '.provedead.json', 'tsconfig.json', 'knip.json', 'eslint.config.mjs', 'eslint.config.js']) {
+  const configNames = [
+    'package.json',
+    '.provedead.json',
+    'tsconfig.json',
+    'knip.json',
+    'knip.jsonc',
+    '.knip.json',
+    'knip.config.ts',
+    'knip.config.js',
+    'knip.config.mjs',
+    'eslint.config.mjs',
+    'eslint.config.js',
+    'eslint.config.cjs',
+    'eslint.config.ts',
+    'pyproject.toml',
+    'ruff.toml',
+    'Cargo.toml',
+    'go.mod'
+  ];
+  for (const name of configNames) {
     const p = resolve(scanRoot, name);
     try {
       const st = lstatSync(p);
@@ -2180,8 +2840,25 @@ function computeScanCacheKey(scanRoot, repoRoot, settings, diffScope = null) {
       h.update(`\0${name}:none`);
     }
   }
-  for (const bin of ['knip', 'eslint']) {
-    h.update(`\0bin:${bin}:${findLocalBin(scanRoot, repoRoot, bin) ?? 'none'}`);
+  if (canonicalPath(scanRoot) !== canonicalPath(repoRoot)) {
+    const rootCfg = resolve(repoRoot, '.provedead.json');
+    try {
+      const st = lstatSync(rootCfg);
+      h.update(`\0rootCfg:${st.size}:${Math.floor(st.mtimeMs)}`);
+    } catch {
+      h.update('\0rootCfg:none');
+    }
+  }
+  if (settings.ecosystem === 'js-ts') {
+    for (const bin of ['knip', 'eslint']) {
+      h.update(`\0bin:${bin}:${findLocalBin(scanRoot, repoRoot, bin) ?? 'none'}`);
+    }
+  } else if (settings.ecosystem === 'python') {
+    h.update(`\0py:${commandExists('ruff')}:${commandExists('vulture')}`);
+  } else if (settings.ecosystem === 'go') {
+    h.update(`\0go:${commandExists('go')}:${commandExists('deadcode')}`);
+  } else if (settings.ecosystem === 'rust') {
+    h.update(`\0rs:${commandExists('cargo')}`);
   }
   return h.digest('hex');
 }
@@ -2190,7 +2867,9 @@ function formatScanText(report) {
   const analyzerSummary = Object.entries(report.analyzers ?? {})
     .map(([k, v]) => {
       if (!v?.available) return `${k}=not installed`;
+      if (v.timedOut) return `${k}=timeout (exit ${v.exitCode})`;
       if (v.parseError) return `${k}=error (parse failed, exit ${v.exitCode})`;
+      if (v.error) return `${k}=error (exit ${v.exitCode})`;
       return `${k}=${k === 'builtin' ? 'zero-dep fallback' : 'local'}`;
     })
     .join(', ');
@@ -2203,6 +2882,7 @@ function formatScanText(report) {
         : `UNSCANNED (no local analyzers installed for ${report.ecosystem} — 0 counts do not mean clean)`;
 
   const bc = report.summary?.byConfidence ?? { HIGH: 0, MEDIUM: 0, LOW: 0, UNKNOWN: 0 };
+  const reviewPart = report.summary?.needsReviewFiles ? `, ${report.summary.needsReviewFiles} needs-review file(s)` : '';
   const lines = [
     `PROVEDEAD SCAN (read-only${report.cached ? ', cached' : ''}) — ${basename(report.scanRoot)} [${report.ecosystem}${report.packageManager ? '/' + report.packageManager : ''}]`,
     '────────────────────────────────────────────────────────────',
@@ -2213,7 +2893,7 @@ function formatScanText(report) {
     `Verify:     ${report.detected?.verify ?? '(none detected — pass --verify)'} [${report.detected?.verifySource ?? 'none'}, mode ${report.detected?.verifyMode ?? 'n/a'}, timeout ${report.detected?.timeoutSec ?? DEFAULT_TIMEOUT_SEC}s]`,
     `Clean:      ${report.detected?.cleanDirs?.length ? report.detected.cleanDirs.join(', ') : '(none)'}`,
     `Analyzers:  ${analyzerSummary || '(none)'}`,
-    `Summary:    ${report.summary.candidateDeadFiles} candidate dead file(s), ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export/symbol(s), ${report.summary.lintFindings} lint finding(s)`,
+    `Summary:    ${report.summary.candidateDeadFiles} candidate dead file(s)${reviewPart}, ${report.summary.likelyTrapFiles} likely trap file(s), ${report.summary.exportCandidates} export/symbol(s), ${report.summary.lintFindings} lint finding(s)`,
     `Confidence: HIGH=${bc.HIGH} · MEDIUM=${bc.MEDIUM} · LOW=${bc.LOW} · UNKNOWN=${bc.UNKNOWN}`
   ];
 
@@ -2275,6 +2955,7 @@ async function cmdScan(flags) {
   let exportCandidates = [];
   let lintFindings = [];
   let jsImportGraph = null;
+  const isProtected = (rel) => isProtectedPath(rel, settings.protect, scanRoot, repoRoot);
 
   if (settings.ecosystem === 'js-ts') {
     const pkgPath = resolve(scanRoot, 'package.json');
@@ -2329,31 +3010,46 @@ async function cmdScan(flags) {
     if (knipBin) {
       const res = await runVerifyCommand([knipBin, '--reporter', 'json'], scanRoot, 90);
       analyzers.knip = { available: true, exitCode: res.status };
-      try {
-        const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
-        for (const f of parsed.files ?? []) {
-          const hints = detectJsTrapHints(scanRoot, f, trapIndex, pkgRaw, configText);
-          const hasDirectTrap = hints.some((h) => !GLOBAL_DYNAMIC_HINT_RE.test(h));
-          fileCandidates.push({
-            file: f,
-            classification: hasDirectTrap ? 'likely-trap' : hints.length > 0 ? 'needs-review' : 'candidate-dead',
-            hints
-          });
-        }
-        for (const issue of parsed.issues ?? []) {
-          for (const exp of issue.exports ?? []) {
-            exportCandidates.push({
-              file: issue.file,
-              name: exp.name,
-              line: exp.line,
-              kind: 'export',
-              classification: trapIndex.hasDynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
-              hints: trapIndex.hasDynamicLookup ? ['Repo contains computed bracket property lookups'] : []
-            });
+      if (res.timedOut) {
+        analyzers.knip.timedOut = true;
+        analyzers.knip.error = true;
+      } else if (!res.stdout.trim() && res.status !== 0) {
+        analyzers.knip.error = true;
+      } else {
+        try {
+          const parsed = JSON.parse(stripAnsi(res.stdout || '{}'));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            analyzers.knip.parseError = true;
+          } else {
+            for (const f of parsed.files ?? []) {
+              const normF = normalizeRelPath(f);
+              if (isProtected(normF)) continue;
+              const hints = detectJsTrapHints(scanRoot, normF, trapIndex, pkgRaw, configText);
+              const hasDirectTrap = hints.some((h) => !GLOBAL_DYNAMIC_HINT_RE.test(h));
+              fileCandidates.push({
+                file: normF,
+                classification: hasDirectTrap ? 'likely-trap' : hints.length > 0 ? 'needs-review' : 'candidate-dead',
+                hints
+              });
+            }
+            for (const issue of parsed.issues ?? []) {
+              const normFile = normalizeRelPath(issue.file ?? '');
+              if (!normFile || isProtected(normFile)) continue;
+              for (const exp of issue.exports ?? []) {
+                exportCandidates.push({
+                  file: normFile,
+                  name: exp.name,
+                  line: exp.line,
+                  kind: 'export',
+                  classification: trapIndex.hasDynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
+                  hints: trapIndex.hasDynamicLookup ? ['Repo contains computed bracket property lookups'] : []
+                });
+              }
+            }
           }
+        } catch {
+          analyzers.knip.parseError = true;
         }
-      } catch {
-        analyzers.knip.parseError = true;
       }
     } else {
       analyzers.knip = { available: false };
@@ -2371,46 +3067,69 @@ async function cmdScan(flags) {
     if (eslintBin && eslintTargets.length > 0) {
       const res = await runVerifyCommand([eslintBin, ...eslintTargets, '--format', 'json'], scanRoot, 90);
       analyzers.eslint = { available: true, exitCode: res.status };
-      try {
-        const parsed = JSON.parse(res.stdout || '[]');
-        for (const fileRes of parsed) {
-          const rel = relative(scanRoot, fileRes.filePath).replace(/\\/g, '/');
-          for (const msg of fileRes.messages ?? []) {
-            if (
-              msg.ruleId === '@typescript-eslint/no-unused-vars' ||
-              msg.ruleId === 'no-unused-vars' ||
-              msg.ruleId === 'no-unreachable'
-            ) {
-              const srcLine = (readFileSync(fileRes.filePath, 'utf8').split(/\r?\n/)[msg.line - 1] ?? '').trim();
-              const hints = [];
-              if (/\bawait\b|\w+\s*\(/.test(srcLine) && msg.ruleId !== 'no-unreachable') {
-                hints.push('Assigned from function/await call — check for side effects before deleting statement');
+      if (res.timedOut) {
+        analyzers.eslint.timedOut = true;
+        analyzers.eslint.error = true;
+      } else if (res.status >= 2 || (!res.stdout.trim() && res.status !== 0)) {
+        analyzers.eslint.error = true;
+      } else {
+        try {
+          const parsed = JSON.parse(stripAnsi(res.stdout || '[]'));
+          if (!Array.isArray(parsed)) {
+            analyzers.eslint.parseError = true;
+          } else {
+            for (const fileRes of parsed) {
+              const rel = relative(scanRoot, fileRes.filePath).replace(/\\/g, '/');
+              if (isProtected(rel)) continue;
+              let fileLines = null;
+              for (const msg of fileRes.messages ?? []) {
+                if (
+                  msg.ruleId === '@typescript-eslint/no-unused-vars' ||
+                  msg.ruleId === 'no-unused-vars' ||
+                  msg.ruleId === 'no-unreachable'
+                ) {
+                  if (fileLines === null) {
+                    try {
+                      fileLines = readFileSync(fileRes.filePath, 'utf8').split(/\r?\n/);
+                    } catch {
+                      fileLines = [];
+                    }
+                  }
+                  const srcLine = (fileLines[(msg.line ?? 1) - 1] ?? '').trim();
+                  const hints = [];
+                  if (
+                    /(?:const|let|var)\s+[^=]+=\s*(?:await\b|[\w$.]+\s*\()/.test(srcLine) &&
+                    msg.ruleId !== 'no-unreachable'
+                  ) {
+                    hints.push('Assigned from function/await call — check for side effects before deleting statement');
+                  }
+                  if (/error|middleware|handler/i.test(rel) && /defined but never used/i.test(msg.message)) {
+                    hints.push('Check function arity (e.g. 4-arg Express error handler) — prefix with _ instead of removing');
+                  }
+                  lintFindings.push({
+                    file: rel,
+                    line: msg.line,
+                    rule: msg.ruleId,
+                    message: msg.message,
+                    source: srcLine,
+                    hints
+                  });
+                }
               }
-              if (/error|middleware|handler/i.test(rel) && /defined but never used/i.test(msg.message)) {
-                hints.push('Check function arity (e.g. 4-arg Express error handler) — prefix with _ instead of removing');
-              }
-              lintFindings.push({
-                file: rel,
-                line: msg.line,
-                rule: msg.ruleId,
-                message: msg.message,
-                source: srcLine,
-                hints
-              });
             }
           }
+        } catch {
+          analyzers.eslint.parseError = true;
         }
-      } catch {
-        analyzers.eslint.parseError = true;
       }
     } else {
       analyzers.eslint = { available: false };
     }
 
-    // Fallback: when neither local knip nor eslint succeeded (missing or crashed with parseError),
+    // Fallback: when neither local knip nor eslint succeeded (missing, timed out, or crashed),
     // run the built-in zero-dep JS/TS scanner instead of silently reporting 0 findings.
-    const knipWorking = analyzers.knip.available && !analyzers.knip.parseError;
-    const eslintWorking = analyzers.eslint.available && !analyzers.eslint.parseError;
+    const knipWorking = isAnalyzerWorking(analyzers.knip);
+    const eslintWorking = isAnalyzerWorking(analyzers.eslint);
     if (!knipWorking && !eslintWorking && srcRecords.length > 0) {
       analyzers.builtin = { available: true, mode: 'zero-dep-static' };
       scanJsBuiltIn(
@@ -2425,20 +3144,19 @@ async function cmdScan(flags) {
         configText,
         fileCandidates,
         exportCandidates,
-        lintFindings
+        lintFindings,
+        isProtected
       );
     }
   } else if (settings.ecosystem === 'python') {
-    await scanPython(scanRoot, analyzers, lintFindings, exportCandidates);
+    await scanPython(scanRoot, analyzers, lintFindings, exportCandidates, isProtected);
   } else if (settings.ecosystem === 'go') {
-    await scanGo(scanRoot, analyzers, exportCandidates, lintFindings);
+    await scanGo(scanRoot, analyzers, exportCandidates, lintFindings, isProtected);
   } else if (settings.ecosystem === 'rust') {
-    await scanRust(scanRoot, analyzers, exportCandidates, lintFindings);
+    await scanRust(scanRoot, analyzers, exportCandidates, lintFindings, isProtected);
   }
 
-  const externalAvailable = Object.entries(analyzers).some(
-    ([k, v]) => k !== 'builtin' && v?.available && !v?.parseError
-  );
+  const externalAvailable = Object.entries(analyzers).some(([k, v]) => k !== 'builtin' && isAnalyzerWorking(v));
   const builtinAvailable = Boolean(analyzers.builtin?.available);
   const scanStatus = externalAvailable ? 'ok' : builtinAvailable ? 'fallback' : 'unscanned';
   const isFallback = scanStatus === 'fallback';
@@ -2454,6 +3172,7 @@ async function cmdScan(flags) {
 
   // Deterministic confidence & risk classification (0 AI tokens) + module import impact
   for (const c of fileCandidates) {
+    const normFile = normalizeRelPath(c.file);
     const hints = Array.isArray(c.hints) ? [...c.hints] : [];
     const isIsolatedCycle = hints.some((h) => /Isolated mutual cycle/i.test(h));
     const hasGlobalDynamic = hints.some((h) => GLOBAL_DYNAMIC_HINT_RE.test(h));
@@ -2461,7 +3180,7 @@ async function cmdScan(flags) {
       (h) => !/Isolated mutual cycle/i.test(h) && !GLOBAL_DYNAMIC_HINT_RE.test(h)
     );
     const hasTraps = directTrapHints.length > 0;
-    const isRuntimeDispatchPath = RUNTIME_DISPATCH_PATH_RE.test(normalizeRelPath(c.file));
+    const isRuntimeDispatchPath = RUNTIME_DISPATCH_PATH_RE.test(normFile);
     if (isRuntimeDispatchPath && !hasTraps && !hasGlobalDynamic) {
       hints.push('Path matches runtime/registry dispatch convention — verify DB/config/external dispatch before cutting (capped at MEDIUM)');
     }
@@ -2479,8 +3198,8 @@ async function cmdScan(flags) {
     c.action = action;
     if (jsImportGraph) {
       c.impact = {
-        imports: Array.from(jsImportGraph.importsMap.get(c.file) ?? []).sort(),
-        importedBy: Array.from(jsImportGraph.importedByMap.get(c.file) ?? []).sort()
+        imports: Array.from(jsImportGraph.importsMap.get(normFile) ?? []).sort(),
+        importedBy: Array.from(jsImportGraph.importedByMap.get(normFile) ?? []).sort()
       };
     }
   }
@@ -2516,16 +3235,19 @@ async function cmdScan(flags) {
   }
 
   for (const l of lintFindings) {
-    const hints = l.hints ?? [];
+    const hints = Array.isArray(l.hints) ? [...l.hints] : [];
     const hasTraps = hints.length > 0;
+    const isRuntimeDispatchPath = RUNTIME_DISPATCH_PATH_RE.test(normalizeRelPath(l.file));
     const { confidence, action } = classifyConfidence({
       isFallback,
       hasTraps,
       hasGlobalDynamic: false,
       hasDynamicLookup: false,
+      isRuntimeDispatchPath,
       isIsolatedCycle: false,
       isUnscanned
     });
+    l.hints = hints;
     l.confidence = confidence;
     l.action = action;
   }
@@ -2539,7 +3261,9 @@ async function cmdScan(flags) {
 
   const verifyDisplay = formatVerifyDisplay(settings.verify) || null;
   const verifyMode = settings.verifySteps?.length
-    ? planVerifyExecution(settings.verifySteps[0].cmd).mode
+    ? settings.verifySteps.some((s) => planVerifyExecution(s.cmd).mode === 'shell')
+      ? 'shell'
+      : 'direct'
     : settings.verify
       ? planVerifyExecution(settings.verify).mode
       : null;
@@ -2575,6 +3299,7 @@ async function cmdScan(flags) {
     analyzers,
     summary: {
       candidateDeadFiles: fileCandidates.filter((c) => c.classification === 'candidate-dead').length,
+      needsReviewFiles: fileCandidates.filter((c) => c.classification === 'needs-review').length,
       likelyTrapFiles: fileCandidates.filter((c) => c.classification === 'likely-trap').length,
       exportCandidates: exportCandidates.length,
       lintFindings: lintFindings.length,
@@ -2585,11 +3310,14 @@ async function cmdScan(flags) {
     lintFindings
   };
 
-  try {
-    mkdirSync(dirname(cachePath), { recursive: true });
-    writeFileSync(cachePath, JSON.stringify({ cacheKey, at: new Date().toISOString(), report }), 'utf8');
-  } catch {
-    // Cache write is best-effort only
+  const hasAnalyzerErrors = Object.values(analyzers).some((v) => v?.error || v?.parseError || v?.timedOut);
+  if (!flags['no-cache'] && scanStatus !== 'unscanned' && !hasAnalyzerErrors) {
+    try {
+      mkdirSync(dirname(cachePath), { recursive: true });
+      writeFileSync(cachePath, JSON.stringify({ cacheKey, at: new Date().toISOString(), report }), 'utf8');
+    } catch {
+      // Cache write is best-effort only
+    }
   }
 
   if (flags.json) {
@@ -2619,11 +3347,12 @@ async function cmdInit(flags) {
     }
     for (const step of verifySteps) {
       const disp = formatVerifyDisplay(step.cmd);
-      if (TRIVIAL_VERIFY_PATTERNS.some((re) => re.test(disp))) {
+      if (isTrivialVerifyCommand(disp)) {
         fail(`Refusing trivial verification command in "${step.name}": "${disp}". Provide a real build/test command.`);
       }
     }
-    const verifyPlan = planVerifyExecution(verifySteps[0].cmd);
+    const stepPlans = verifySteps.map((s) => planVerifyExecution(s.cmd));
+    const combinedVerifyMode = stepPlans.some((p) => p.mode === 'shell') ? 'shell' : 'direct';
 
     const dirty = getWorkingTreeFiles(repoRoot);
     if (dirty.length > 0) {
@@ -2653,14 +3382,20 @@ async function cmdInit(flags) {
     const cleanupInitBranch = () => {
       const backup = safeRevertTo(repoRoot, baseSha);
       warnIfBackupFailed(backup);
-      if (backup.failedBackups.length === 0) {
+      if (backup.rollbackVerified) {
         git(['checkout', baseDetached ? baseSha : baseBranchRaw], repoRoot);
         git(['branch', '-D', cutBranch], repoRoot);
       }
     };
 
     activeRuntime.rollback = cleanupInitBranch;
-    cleanBuildDirs(repoRoot, cleanDirs);
+    try {
+      cleanBuildDirs(repoRoot, cleanDirs, { throwOnError: true });
+    } catch (err) {
+      cleanupInitBranch();
+      activeRuntime.rollback = null;
+      fail(err instanceof Error ? err.message : String(err));
+    }
     const baseline = await runVerifyPipeline(verifySteps, projectRoot, settings.timeoutSec);
     activeRuntime.rollback = null;
 
@@ -2696,7 +3431,7 @@ async function cmdInit(flags) {
       verifySpec: settings.verify,
       verifySteps,
       verifyCmd,
-      verifyMode: verifyPlan.mode,
+      verifyMode: baseline.mode ?? combinedVerifyMode,
       verifySource: settings.verifySource,
       timeoutSec: settings.timeoutSec,
       cleanDirs,
@@ -2727,7 +3462,7 @@ async function cmdInit(flags) {
           cutBranch,
           verifyCmd,
           verifySteps: baseline.steps,
-          verifyMode: verifyPlan.mode,
+          verifyMode: baseline.mode ?? combinedVerifyMode,
           verifySource: settings.verifySource,
           timeoutSec: settings.timeoutSec,
           cleanDirs,
@@ -2758,7 +3493,7 @@ function assertSessionIntegrity(repoRoot, session) {
 }
 
 function normalizeRelPath(p) {
-  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
 }
 
 function warnIfBackupFailed(backup) {
@@ -2770,9 +3505,23 @@ function warnIfBackupFailed(backup) {
   }
   if (backup.rollbackVerified === false && (!backup.failedBackups || backup.failedBackups.length === 0)) {
     console.error(
-      `[provedead] WARNING: Post-rollback verification failed (headMatches=${backup.headMatches}, trackedClean=${backup.trackedClean}). Inspect git status before continuing.`
+      `[provedead] WARNING: Post-rollback verification failed (headMatches=${backup.headMatches}, trackedClean=${backup.trackedClean}, untrackedClean=${backup.untrackedClean}). Inspect git status before continuing.`
     );
   }
+}
+
+function getAutoGuardViolations(repoRoot, files) {
+  const found = [];
+  for (const rel of files) {
+    const norm = normalizeRelPath(rel);
+    if (RUNTIME_DISPATCH_PATH_RE.test(norm)) {
+      found.push(`runtime-dispatch:${norm}`);
+    }
+    if (isNextJsConventionFile(norm) && !existsSync(resolve(repoRoot, rel))) {
+      found.push(`framework-convention:${norm}`);
+    }
+  }
+  return found;
 }
 
 const VALID_CONFIDENCE_LEVELS = new Set(['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN']);
@@ -2784,15 +3533,16 @@ async function cmdCommitCut(flags) {
     assertSessionIntegrity(repoRoot, session);
     const sessionMode = session.mode ?? 'assisted';
 
-    const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
+    const reason = requireSingleStringFlag(flags, 'reason');
     if (!reason) {
       fail('Missing required --reason "<evidence for why this code is dead>".');
     }
-    const target = typeof flags.target === 'string' ? flags.target.trim() : '';
+    const target = requireSingleStringFlag(flags, 'target') ?? '';
 
-    const rawConfidence = typeof flags.confidence === 'string' ? flags.confidence.trim().toUpperCase() : '';
+    const rawConfVal = requireSingleStringFlag(flags, 'confidence');
+    const rawConfidence = rawConfVal ? rawConfVal.toUpperCase() : '';
     if (rawConfidence && !VALID_CONFIDENCE_LEVELS.has(rawConfidence)) {
-      fail(`Invalid --confidence "${flags.confidence}". Must be HIGH, MEDIUM, LOW, or UNKNOWN.`);
+      fail(`Invalid --confidence "${rawConfVal}". Must be HIGH, MEDIUM, LOW, or UNKNOWN.`, 2);
     }
     const confidence = rawConfidence || (sessionMode === 'auto' ? 'UNSPECIFIED' : 'MEDIUM');
 
@@ -2801,22 +3551,29 @@ async function cmdCommitCut(flags) {
       fail('No working-tree changes detected to verify or commit.');
     }
 
+    // Optional explicit cut scope MUST run BEFORE any auto/confidence/protected rollback
+    // so unrelated out-of-scope edits are NEVER reverted or discarded.
+    const projectBase = session.projectRoot ?? repoRoot;
+    const approvedScope = parseValidatedListFlag(flags, 'files').items.map((f) => {
+      const normRaw = normalizeRelPath(f);
+      const fromProj = toRepoRelPath(projectBase, repoRoot, normRaw);
+      return preVerifyFiles.some((pf) => normalizeRelPath(pf) === normRaw) ? normRaw : fromProj;
+    });
+    if (approvedScope.length > 0) {
+      const approvedSet = new Set(approvedScope);
+      const outOfScope = preVerifyFiles.filter((f) => !approvedSet.has(normalizeRelPath(f)));
+      if (outOfScope.length > 0) {
+        fail(
+          `Out-of-scope working-tree file(s) detected (${outOfScope.join(', ')}) outside --files scope (${approvedScope.join(', ')}). Refusing to commit or discard unrelated edits.`
+        );
+      }
+    }
+
     // Core safety principle: when uncertain, don't delete.
     // LOW/UNKNOWN are always refused; `auto` mode strictly requires `--confidence HIGH`
     // AND mechanically blocks runtime-dispatch paths or framework-convention file deletions
     // even if the caller passed `--confidence HIGH`.
-    const autoGuardViolations = [];
-    if (sessionMode === 'auto') {
-      for (const rel of preVerifyFiles) {
-        const norm = normalizeRelPath(rel);
-        if (RUNTIME_DISPATCH_PATH_RE.test(norm)) {
-          autoGuardViolations.push(`runtime-dispatch:${norm}`);
-        }
-        if (NEXTJS_CONVENTION_FILE_RE.test(norm) && !existsSync(resolve(repoRoot, rel))) {
-          autoGuardViolations.push(`framework-convention:${norm}`);
-        }
-      }
-    }
+    const autoGuardViolations = sessionMode === 'auto' ? getAutoGuardViolations(repoRoot, preVerifyFiles) : [];
 
     const confidenceDisallowed =
       confidence === 'LOW' ||
@@ -2867,18 +3624,6 @@ async function cmdCommitCut(flags) {
         )
       );
       process.exit(2);
-    }
-
-    // Optional explicit cut scope: refuse unrelated files WITHOUT deleting or reverting them.
-    const approvedScope = parseListFlag(flags.files).map(normalizeRelPath);
-    if (approvedScope.length > 0) {
-      const approvedSet = new Set(approvedScope);
-      const outOfScope = preVerifyFiles.filter((f) => !approvedSet.has(normalizeRelPath(f)));
-      if (outOfScope.length > 0) {
-        fail(
-          `Out-of-scope working-tree file(s) detected (${outOfScope.join(', ')}) outside --files scope (${approvedScope.join(', ')}). Refusing to commit or discard unrelated edits.`
-        );
-      }
     }
 
     const violations = findProtectedViolations(preVerifyFiles, session.extraProtects ?? []);
@@ -2975,7 +3720,9 @@ async function cmdCommitCut(flags) {
 
     const postVerifyFiles = getWorkingTreeFiles(repoRoot);
     const postViolations = findProtectedViolations(postVerifyFiles, session.extraProtects ?? []);
-    if (postViolations.length > 0) {
+    const postAutoGuard = sessionMode === 'auto' ? getAutoGuardViolations(repoRoot, postVerifyFiles) : [];
+    if (postViolations.length > 0 || postAutoGuard.length > 0) {
+      const allPost = [...postViolations, ...postAutoGuard];
       const backup = safeRevertTo(repoRoot, session.lastSha);
       warnIfBackupFailed(backup);
       session.blocked.push({
@@ -2983,11 +3730,14 @@ async function cmdCommitCut(flags) {
         target: target || postVerifyFiles.join(', '),
         reason,
         confidence,
-        violations: postViolations,
+        violations: allPost,
         backupDir: backup.backupDir
       });
       saveSession(repoRoot, session);
-      fail(`Protected paths modified during verify (${postViolations.join(', ')}). Reverted.`, 2);
+      fail(
+        `Protected or blocked paths modified during verify (${allPost.join(', ')}). ${backup.rollbackVerified ? 'Reverted.' : 'Rollback incomplete — inspect git status.'}`,
+        2
+      );
     }
 
     // Never silently commit new/untracked files generated by the verify command itself.
@@ -3045,14 +3795,14 @@ async function cmdCommitCut(flags) {
         if (onDisk) {
           toStage.push(p);
         } else {
-          const inIndex = gitRaw(['ls-files', '-z', '--', p], repoRoot).split('\0').filter(Boolean);
+          const inIndex = gitRaw(['--literal-pathspecs', 'ls-files', '-z', '--', p], repoRoot).split('\0').filter(Boolean);
           if (inIndex.length > 0) {
             toStage.push(p);
           }
         }
       }
       if (toStage.length > 0) {
-        git(['add', '--', ...toStage], repoRoot);
+        git(['--literal-pathspecs', 'add', '--', ...toStage], repoRoot);
       }
     } catch (err) {
       try {
@@ -3072,9 +3822,22 @@ async function cmdCommitCut(flags) {
     const unexpectedStaged = stagedFiles.filter((f) => !preSet.has(normalizeRelPath(f)));
     const stagedViolations = findProtectedViolations(stagedFiles, session.extraProtects ?? []);
     if (unexpectedStaged.length > 0 || stagedViolations.length > 0) {
-      git(['reset', 'HEAD', '--'], repoRoot);
+      const backup = safeRevertTo(repoRoot, session.lastSha);
+      warnIfBackupFailed(backup);
+      if (stagedViolations.length > 0) {
+        session.blocked.push({
+          at: new Date().toISOString(),
+          target: target || stagedFiles.join(', '),
+          reason,
+          confidence,
+          violations: stagedViolations,
+          backupDir: backup.backupDir
+        });
+        saveSession(repoRoot, session);
+      }
       fail(
-        `Refusing to commit unexpected or protected staged file(s): ${[...unexpectedStaged, ...stagedViolations].join(', ')}.`
+        `Refusing to commit unexpected or protected staged file(s): ${[...unexpectedStaged, ...stagedViolations].join(', ')}.`,
+        stagedViolations.length > 0 ? 2 : 1
       );
     }
 
@@ -3144,8 +3907,9 @@ async function cmdSkip(flags) {
   const repoRoot = getRepoRoot();
   await withRepoLock(repoRoot, () => {
     const session = loadSession(repoRoot);
-    const target = typeof flags.target === 'string' ? flags.target.trim() : '';
-    const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
+    assertSessionIntegrity(repoRoot, session);
+    const target = requireSingleStringFlag(flags, 'target');
+    const reason = requireSingleStringFlag(flags, 'reason');
     if (!target || !reason) {
       fail('Usage: skip --target "<file or symbol>" --reason "<why kept/skipped>"');
     }
@@ -3317,12 +4081,17 @@ async function cmdAbort() {
     if (currentBranch === session.cutBranch) {
       backup = safeRevertTo(repoRoot, session.lastSha);
       warnIfBackupFailed(backup);
-      if (backup.failedBackups.length > 0) {
+      if (backup.failedBackups.length > 0 || !backup.rollbackVerified) {
         fail(
-          `Abort halted before switching branches because backup failed for: ${backup.failedBackups.map((f) => f.file).join(', ')}. Original untracked files were preserved intact.`
+          `Abort halted before switching branches because rollback was not verified${backup.failedBackups.length ? ` (backup failed for: ${backup.failedBackups.map((f) => f.file).join(', ')})` : ''}. Inspect git status before continuing.`
         );
       }
-      git(['checkout', baseTarget], repoRoot);
+      try {
+        git(['checkout', baseTarget], repoRoot);
+      } catch {
+        warnings.push(`Could not checkout "${baseTarget}"; falling back to base commit ${session.baseSha.slice(0, 8)}.`);
+        git(['checkout', session.baseSha], repoRoot);
+      }
     } else {
       warnings.push(
         `Session was stale (current branch "${currentBranch}", expected "${session.cutBranch}"). Did not discard uncommitted edits on "${currentBranch}".`
@@ -3330,12 +4099,16 @@ async function cmdAbort() {
     }
 
     let deletedBranch = null;
-    if (gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${session.cutBranch}`], repoRoot)) {
+    if (currentBranch === session.cutBranch && gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${session.cutBranch}`], repoRoot)) {
       if (git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot) !== session.cutBranch) {
-        git(['branch', '-D', session.cutBranch], repoRoot);
-        deletedBranch = session.cutBranch;
+        try {
+          git(['branch', '-D', session.cutBranch], repoRoot);
+          deletedBranch = session.cutBranch;
+        } catch (err) {
+          warnings.push(`Could not delete branch "${session.cutBranch}": ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
-    } else {
+    } else if (!gitOk(['show-ref', '--verify', '--quiet', `refs/heads/${session.cutBranch}`], repoRoot)) {
       warnings.push(`Branch "${session.cutBranch}" was already deleted.`);
     }
 
@@ -3370,10 +4143,6 @@ if (first === '-v' || first === '--version' || first === 'version') {
 }
 
 const [cmd, ...rest] = argv;
-if (cmd === 'board') {
-  cmdBoard(rest);
-}
-
 const flags = parseFlags(rest);
 if (flags.help) {
   console.log(HELP_TEXT);
@@ -3384,6 +4153,10 @@ if (flags.version) {
   process.exit(0);
 }
 assertAllowedFlags(cmd, flags);
+
+if (cmd === 'board') {
+  cmdBoard(rest);
+}
 
 switch (cmd) {
   case 'scan':
