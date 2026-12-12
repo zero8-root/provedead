@@ -6,18 +6,24 @@
 
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function parseFlags(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (t.startsWith('--')) {
-      const k = t.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) flags[k] = true;
-      else {
-        flags[k] = next;
-        i += 1;
+      const body = t.slice(2);
+      const eqIdx = body.indexOf('=');
+      if (eqIdx !== -1) {
+        flags[body.slice(0, eqIdx)] = body.slice(eqIdx + 1);
+      } else {
+        const next = argv[i + 1];
+        if (!next || next.startsWith('--')) flags[body] = true;
+        else {
+          flags[body] = next;
+          i += 1;
+        }
       }
     }
   }
@@ -70,7 +76,8 @@ export function renderMarkdownReport(report) {
     );
   }
 
-  const deadFiles = (report.fileCandidates ?? []).filter((c) => c.classification !== 'likely-trap');
+  const deadFiles = (report.fileCandidates ?? []).filter((c) => c.classification === 'candidate-dead');
+  const reviewFiles = (report.fileCandidates ?? []).filter((c) => c.classification === 'needs-review');
   const trapFiles = (report.fileCandidates ?? []).filter((c) => c.classification === 'likely-trap');
 
   if (deadFiles.length > 0) {
@@ -81,6 +88,14 @@ export function renderMarkdownReport(report) {
     }
     if (deadFiles.length > 25) {
       lines.push(`- _...and ${deadFiles.length - 25} more (see uploaded JSON artifact)_`);
+    }
+  }
+
+  if (reviewFiles.length > 0) {
+    lines.push('', '### Needs Human Review (`[UNKNOWN]`)', '');
+    lines.push('| File | Why Uncertain |', '| :--- | :--- |');
+    for (const r of reviewFiles.slice(0, 25)) {
+      lines.push(`| \`${escCell(r.file)}\` | ${escCell((r.hints ?? []).join('; '))} |`);
     }
   }
 
@@ -127,7 +142,7 @@ export function renderMarkdownReport(report) {
   return lines.join('\n');
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const flags = parseFlags(process.argv.slice(2));
   if (!flags.input) {

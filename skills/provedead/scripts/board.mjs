@@ -17,12 +17,17 @@ function parseFlags(argv) {
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
     if (t.startsWith('--')) {
-      const k = t.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) flags[k] = true;
-      else {
-        flags[k] = next;
-        i += 1;
+      const body = t.slice(2);
+      const eqIdx = body.indexOf('=');
+      if (eqIdx !== -1) {
+        flags[body.slice(0, eqIdx)] = body.slice(eqIdx + 1);
+      } else {
+        const next = argv[i + 1];
+        if (!next || next.startsWith('--')) flags[body] = true;
+        else {
+          flags[body] = next;
+          i += 1;
+        }
       }
     }
   }
@@ -52,8 +57,16 @@ function loadHistory(historyPath) {
 }
 
 function buildHtml(entries, historyPath) {
-  const safeJson = JSON.stringify(entries).replace(/</g, '\\u003c');
-  const safePath = historyPath.replace(/\\/g, '/').replace(/</g, '&lt;');
+  const safeJson = JSON.stringify(entries)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const safePath = historyPath
+    .replace(/\\/g, '/')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -474,7 +487,12 @@ const ENTRIES = ${safeJson}.sort((a, b) => new Date(b.finishedAt) - new Date(a.f
 const state = { project: 'ALL', selectedIdx: 0 };
 
 function esc(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function visibleSessions() {
@@ -549,10 +567,15 @@ function render() {
       <div class="trap-head"><span class="trap-name mono">\${esc(r.target)}</span><span class="tag-danger mono">AUTO-REVERTED</span></div>
       <div class="trap-reason">Verification exited with code \${esc(r.exitCode)}; hard-reverted to last safe commit.</div>
     </div>\`),
-    ...(s.blocked || []).map(b => \`<div class="trap-card danger">
+    ...(s.blocked || []).map(b => {
+      const vs = b.violations || [];
+      const isGate = vs.some(v => /^(confidence|runtime-dispatch|framework-convention):/.test(v));
+      const label = isGate ? 'Safety gate blocked' : 'Protected path touched';
+      return \`<div class="trap-card danger">
       <div class="trap-head"><span class="trap-name mono">\${esc(b.target)}</span><span class="tag-danger mono">BLOCKED</span></div>
-      <div class="trap-reason">Protected path touched: \${esc((b.violations || []).join(', '))}.</div>
-    </div>\`)
+      <div class="trap-reason">\${label}: \${esc(vs.join(', '))}.</div>
+    </div>\`;
+    })
   ].join('');
 
   const keptHtml = (s.skipped || []).map(k => \`<div class="trap-card">
@@ -745,7 +768,7 @@ function tryOpenBrowser(filePath) {
       });
       child.on('error', () => {
         try {
-          spawn('cmd.exe', ['/c', 'start', '', filePath], {
+          spawn('explorer.exe', [filePath], {
             detached: true,
             stdio: 'ignore',
             windowsHide: true
