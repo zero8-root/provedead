@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.5.8 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.6.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.5.8';
+const VERSION = '0.6.0';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
