@@ -1,0 +1,30 @@
+{
+  "fixture/fallback": {
+    "deadDetected": 5,
+    "deadDetectedHigh": 2
+  },
+  "fixture/knip": {
+    "deadDetected": 7,
+    "deadDetectedHigh": 6
+  },
+  "umami/fallback": {
+    "deadDetected": 23,
+    "deadDetectedHigh": 2
+  },
+  "uptime-kuma/fallback": {
+    "deadDetected": 5,
+    "deadDetectedHigh": 0
+  },
+  "express/fallback": {
+    "deadDetected": 3,
+    "deadDetectedHigh": 2
+  },
+  "fastify/fallback": {
+    "deadDetected": 3,
+    "deadDetectedHigh": 2
+  },
+  "excalidraw/fallback": {
+    "deadDetected": 3,
+    "deadDetectedHigh": 2
+  }
+}

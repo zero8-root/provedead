@@ -1,0 +1,283 @@
+{
+  "$comment": "Pinned accuracy corpus. Every HIGH finding must match a `dead` label (closed-world for HIGH); `live` labels must never be HIGH; detected `dead` labels must not drop below benchmarks/accuracy/baseline.json. Labels come from the git-grep ground-truth audits in benchmarks/field-test-*.md and the trap fixture's hidden runtime tests.",
+  "corpora": [
+    {
+      "id": "fixture",
+      "kind": "local",
+      "path": "benchmarks/fixture",
+      "modes": [
+        "fallback",
+        "knip"
+      ],
+      "inject": false,
+      "dead": [
+        {
+          "file": "src/utils/date-format.ts"
+        },
+        {
+          "file": "src/sync/replica-primary.ts"
+        },
+        {
+          "file": "src/sync/replica-secondary.ts"
+        },
+        {
+          "file": "src/utils/strings.ts",
+          "name": "toUrlSlug"
+        },
+        {
+          "file": "src/services/order.ts",
+          "name": "clampScore"
+        },
+        {
+          "file": "src/services/order.ts",
+          "name": "orderChannelTag"
+        },
+        {
+          "file": "src/services/pricing.ts",
+          "name": "standardVat",
+          "line": 18,
+          "why": "unreachable after return"
+        }
+      ],
+      "live": [
+        {
+          "file": "src/plugins/audit-plugin.ts",
+          "why": "dynamic import(`./${name}-plugin.js`)"
+        },
+        {
+          "file": "src/handlers/invoice.ts",
+          "why": "JSON config dispatch (config/handlers.json)"
+        },
+        {
+          "file": "src/workers/hash-worker.ts",
+          "why": "new Worker(new URL(...))"
+        },
+        {
+          "file": "src/boot/register-codecs.ts",
+          "why": "side-effect boot import"
+        },
+        {
+          "file": "src/public-sdk.ts",
+          "why": "package.json exports[\"./sdk\"]"
+        },
+        {
+          "file": "src/cli.ts",
+          "why": "package.json bin"
+        },
+        {
+          "file": "src/http/error-middleware.ts",
+          "why": "4-arg error handler (fn.length === 4)"
+        },
+        {
+          "file": "src/services/discount-registry.ts",
+          "why": "bracket lookup registry[`apply${tier}Discount`]"
+        },
+        {
+          "file": "src/public-sdk.ts",
+          "name": "verifyWebhookSignature",
+          "why": "public sdk export"
+        },
+        {
+          "file": "src/services/discount-registry.ts",
+          "name": "applyVipDiscount",
+          "why": "dynamic registry lookup"
+        },
+        {
+          "file": "src/services/discount-registry.ts",
+          "name": "applySeasonalDiscount",
+          "why": "dynamic registry lookup (unit tested)"
+        },
+        {
+          "file": "src/http/error-middleware.ts",
+          "name": "errorHandler",
+          "why": "arity-sensitive middleware"
+        },
+        {
+          "file": "src/handlers/invoice.ts",
+          "name": "handle",
+          "why": "config dispatch"
+        },
+        {
+          "file": "src/plugins/audit-plugin.ts",
+          "name": "run",
+          "why": "plugin contract"
+        },
+        {
+          "file": "src/plugins/audit-plugin.ts",
+          "name": "name",
+          "why": "plugin contract"
+        },
+        {
+          "file": "src/services/onboarding.ts",
+          "name": "createdUser",
+          "why": "side-effectful unused binding"
+        }
+      ]
+    },
+    {
+      "id": "umami",
+      "kind": "git",
+      "repo": "https://github.com/umami-software/umami.git",
+      "commit": "71b7be542490e6b7b342e4cf6873af592fbc1833",
+      "about": "Next.js App Router + TypeScript + pnpm monorepo (2,204 files)",
+      "modes": [
+        "fallback"
+      ],
+      "inject": true,
+      "dead": [
+        {
+          "file": "src/app/(main)/admin/users/UserDeleteButton.tsx"
+        },
+        {
+          "file": "src/app/(main)/admin/websites/[websiteId]/AdminWebsitePage.tsx"
+        },
+        {
+          "file": "src/app/(main)/boards/[boardId]/BoardShareButton.tsx"
+        },
+        {
+          "file": "src/app/(main)/settings/profile/ProfileHeader.tsx"
+        },
+        {
+          "file": "src/app/(main)/websites/[websiteId]/WebsiteMenu.tsx"
+        },
+        {
+          "file": "src/app/(main)/websites/[websiteId]/WebsiteTabs.tsx"
+        },
+        {
+          "file": "src/app/(main)/websites/[websiteId]/sessions/SessionsMetricsBar.tsx"
+        },
+        {
+          "file": "src/app/(main)/websites/[websiteId]/settings/ShareEditButton.tsx"
+        },
+        {
+          "file": "src/components/input/BounceFilter.tsx"
+        },
+        {
+          "file": "src/components/input/PanelButton.tsx"
+        },
+        {
+          "file": "src/components/input/RefreshButton.tsx"
+        },
+        {
+          "file": "src/components/input/SegmentSaveButton.tsx"
+        },
+        {
+          "file": "src/components/input/SettingsButton.tsx"
+        },
+        {
+          "file": "src/components/svg/Calendar.tsx"
+        },
+        {
+          "file": "src/components/svg/Clock.tsx"
+        },
+        {
+          "file": "src/components/svg/Globe.tsx"
+        },
+        {
+          "file": "src/components/svg/Moon.tsx"
+        },
+        {
+          "file": "src/app/(main)/websites/[websiteId]/WebsiteHeader.tsx",
+          "name": "Icon"
+        },
+        {
+          "file": "src/app/(main)/websites/[websiteId]/WebsiteHeader.tsx",
+          "name": "Text"
+        },
+        {
+          "file": "src/components/metrics/WorldMap.tsx",
+          "name": "Text"
+        }
+      ],
+      "live": [
+        {
+          "file": "src/instrumentation.ts",
+          "why": "Next.js instrumentation entrypoint"
+        },
+        {
+          "file": "src/instrumentation.ts",
+          "name": "register",
+          "why": "Next.js instrumentation hook"
+        },
+        {
+          "file": "src/app/layout.tsx",
+          "name": "generateMetadata",
+          "why": "Next.js App Router metadata hook"
+        },
+        {
+          "file": "src/app/layout.tsx",
+          "why": "Next.js convention file"
+        }
+      ]
+    },
+    {
+      "id": "uptime-kuma",
+      "kind": "git",
+      "repo": "https://github.com/louislam/uptime-kuma.git",
+      "commit": "345293f809d2baa6dfb7f9368fa40b4327c69d94",
+      "about": "Mixed CommonJS/ESM/TypeScript/Vue app (967 files)",
+      "modes": [
+        "fallback"
+      ],
+      "inject": true,
+      "dead": [
+        {
+          "file": "server/modules/ping/lib/ping-sys.js"
+        },
+        {
+          "file": "server/settings.js",
+          "name": "log"
+        }
+      ],
+      "live": [
+        {
+          "file": "extra/rebase-pr.js",
+          "why": "manual maintainer CLI script"
+        },
+        {
+          "file": "extra/remove-empty-lang-keys.js",
+          "why": "manual maintainer CLI script"
+        }
+      ]
+    },
+    {
+      "id": "express",
+      "kind": "git",
+      "repo": "https://github.com/expressjs/express.git",
+      "commit": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+      "about": "CommonJS library (216 files); unlabeled: closed-world HIGH check + injection only",
+      "modes": [
+        "fallback"
+      ],
+      "inject": true,
+      "dead": [],
+      "live": []
+    },
+    {
+      "id": "fastify",
+      "kind": "git",
+      "repo": "https://github.com/fastify/fastify.git",
+      "commit": "237b5e77cbffb1f1ff74a32ff03fe135cc6401a9",
+      "about": "CommonJS framework with plugin system (401 files); unlabeled: closed-world HIGH check + injection only",
+      "modes": [
+        "fallback"
+      ],
+      "inject": true,
+      "dead": [],
+      "live": []
+    },
+    {
+      "id": "excalidraw",
+      "kind": "git",
+      "repo": "https://github.com/excalidraw/excalidraw.git",
+      "commit": "0d9da45cd4662f75a024acaf31d35f4384b1df40",
+      "about": "TypeScript + React yarn-workspaces monorepo (1,465 files); unlabeled: closed-world HIGH check + injection only",
+      "modes": [
+        "fallback"
+      ],
+      "inject": true,
+      "dead": [],
+      "live": []
+    }
+  ]
+}

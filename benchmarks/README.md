@@ -41,6 +41,22 @@ node benchmarks/score-batch.mjs benchmarks/.runs/arm2-flash-runmanifest.json ben
 node --test tests/provedead.test.mjs
 ```
 
+## Accuracy Gate (`accuracy/`)
+
+[`accuracy/run.mjs`](./accuracy/run.mjs) scores `provedead scan` against the pinned corpus in [`accuracy/corpus.json`](./accuracy/corpus.json): this trap fixture (fallback and local `knip` modes) plus `umami`, `uptime-kuma`, `express`, `fastify` and `excalidraw` at fixed commits. Labels come from the `git grep` audits in the field-test reports and the fixture's hidden runtime tests; each real repo also gets synthetic dead targets and live traps injected (`provedead-bench-inject/`).
+
+- **Safety gate:** every `HIGH` must match a `dead` label (an unlabeled `HIGH` fails until someone audits and labels it), and no `live` label may be `HIGH`.
+- **Recall gate:** dead labels found must not fall below [`accuracy/baseline.json`](./accuracy/baseline.json). After an intentional change, rerun with `--update-baseline` and commit the new baseline with the reason.
+
+```bash
+npm ci --prefix benchmarks/fixture          # enables the knip mode of the fixture
+npm run bench:accuracy                      # clones the pinned repos into benchmarks/.corpus once
+npm run bench:accuracy -- --offline         # fixture only, no network
+PROVEDEAD_SCANNER=/path/to/old/provedead.mjs npm run bench:accuracy   # score another build
+```
+
+Latest committed results: [`accuracy/RESULTS.md`](./accuracy/RESULTS.md). CI runs it in [`.github/workflows/accuracy.yml`](../.github/workflows/accuracy.yml) and before every release.
+
 ## Real-World Field Tests
 
 - **[louislam/uptime-kuma (`345293f`, 967 files)](./field-test-uptime-kuma.md):** Read-only zero-dep `FALLBACK` scan (no `node_modules`, no `knip`/`eslint`). Exposed 3 real bugs in `v0.5.2` (fixed & regression-tested in `v0.5.3`, reducing total noise by **-75%** from `138` → `35`), yielding `31/31` verified zero-external-reference exports (`MEDIUM`), `1/1` verified unused import (`server/settings.js:2`), `1` confirmed orphan file (`server/modules/ping/lib/ping-sys.js`), and `0` false `HIGH` auto-cuts.

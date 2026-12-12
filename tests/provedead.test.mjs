@@ -2811,3 +2811,66 @@ test('CJS module.exports with nested bodies lists every top-level key, and JSX a
     safeRm(dir);
   }
 });
+
+test('knip mode never rates exports HIGH when their module namespace is read with a computed key (registry[fnName])', () => {
+  const { dir } = makeTempRepo();
+  try {
+    writeFileSync(
+      join(dir, 'src/discount-registry.mjs'),
+      'export function applyVipDiscount(a) { return a * 0.8; }\nexport function applySeasonalDiscount(a) { return a * 0.9; }\n'
+    );
+    writeFileSync(join(dir, 'src/plain.mjs'), 'export const reallyUnused = 1;\nexport const used = 2;\n');
+    writeFileSync(
+      join(dir, 'src/pricing.mjs'),
+      [
+        "import { used } from './plain.mjs';",
+        'export async function total(amount, tier) {',
+        "  const registry = (await import('./discount-registry.mjs'));",
+        '  const fnName = `apply${tier}Discount`;',
+        '  const fn = registry[fnName];',
+        '  return (fn ? fn(amount) : amount) + used;',
+        '}',
+        ''
+      ].join('\n')
+    );
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add namespace-dispatched registry'], dir);
+
+    // Stub knip reporting every export it cannot see a static import for (what real knip does here)
+    const binDir = join(dir, 'node_modules', '.bin');
+    mkdirSync(binDir, { recursive: true });
+    const knipJs = join(binDir, 'knip-stub.mjs');
+    writeFileSync(
+      knipJs,
+      `console.log(JSON.stringify({ files: [], issues: [
+        { file: 'src/discount-registry.mjs', exports: [{ name: 'applyVipDiscount', line: 1 }, { name: 'applySeasonalDiscount', line: 2 }] },
+        { file: 'src/plain.mjs', exports: [{ name: 'reallyUnused', line: 1 }] }
+      ] }));\n`
+    );
+    if (process.platform === 'win32') {
+      writeFileSync(join(binDir, 'knip.cmd'), `@echo off\r\n"${process.execPath}" "${knipJs}"\r\n`);
+    } else {
+      writeFileSync(join(binDir, 'knip'), `#!/bin/sh\nexec "${process.execPath}" "${knipJs}"\n`);
+      chmodSync(join(binDir, 'knip'), 0o755);
+    }
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    assert.equal(parsed.analyzers.knip.available, true);
+    const byName = Object.fromEntries(parsed.exportCandidates.map((e) => [e.name, e]));
+
+    for (const name of ['applyVipDiscount', 'applySeasonalDiscount']) {
+      assert.ok(byName[name], `${name} should still be reported for review`);
+      assert.equal(byName[name].confidence, 'LOW', `${name} is reachable via registry[fnName] and must be LOW, got ${byName[name].confidence}`);
+      assert.ok(
+        byName[name].hints.some((h) => /computed key in src\/pricing\.mjs/.test(h)),
+        `${name} should explain the computed-key caller: ${byName[name].hints.join('; ')}`
+      );
+    }
+    // A key built in a variable first still counts as a repo-wide dynamic lookup, so other exports drop to MEDIUM
+    assert.equal(byName.reallyUnused?.confidence, 'MEDIUM', JSON.stringify(byName.reallyUnused));
+  } finally {
+    safeRm(dir);
+  }
+});

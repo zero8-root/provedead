@@ -10,7 +10,9 @@
   "scripts": {
     "test": "node --test tests/provedead.test.mjs",
     "board:sample": "node skills/provedead/scripts/provedead.mjs board --input benchmarks/results/provedead-live.jsonl --out benchmarks/.runs/sample-board.html",
-    "bench:arm1": "node benchmarks/run-arm1.mjs"
+    "bench:arm1": "node benchmarks/run-arm1.mjs",
+    "bench:accuracy": "node benchmarks/accuracy/run.mjs",
+    "release:check": "node scripts/release-check.mjs"
   },
   "license": "MIT"
 }

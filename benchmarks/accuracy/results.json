@@ -1,0 +1,176 @@
+{
+  "version": "provedead 0.6.0",
+  "node": "v24.21.0",
+  "platform": "win32-x64",
+  "safetyPass": true,
+  "recallPass": true,
+  "totals": {
+    "falseHigh": 0,
+    "deadLabels": 51,
+    "deadDetected": 49,
+    "liveLabels": 68,
+    "liveHigh": 0
+  },
+  "results": [
+    {
+      "id": "fixture",
+      "mode": "fallback",
+      "commit": "bundled",
+      "scanStatus": "fallback",
+      "findings": 11,
+      "byConfidence": {
+        "HIGH": 2,
+        "MEDIUM": 5,
+        "LOW": 4,
+        "UNKNOWN": 0
+      },
+      "deadLabels": 7,
+      "deadDetected": 5,
+      "deadDetectedHigh": 2,
+      "liveLabels": 16,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 4,
+      "falseHigh": [],
+      "missed": [
+        "src/services/order.ts#orderChannelTag",
+        "src/services/pricing.ts#standardVat"
+      ],
+      "missedExpectHigh": []
+    },
+    {
+      "id": "fixture",
+      "mode": "knip",
+      "commit": "bundled",
+      "scanStatus": "ok",
+      "findings": 15,
+      "byConfidence": {
+        "HIGH": 6,
+        "MEDIUM": 1,
+        "LOW": 8,
+        "UNKNOWN": 0
+      },
+      "deadLabels": 7,
+      "deadDetected": 7,
+      "deadDetectedHigh": 6,
+      "liveLabels": 16,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 7,
+      "falseHigh": [],
+      "missed": [],
+      "missedExpectHigh": []
+    },
+    {
+      "id": "umami",
+      "mode": "fallback",
+      "commit": "71b7be542490e6b7b342e4cf6873af592fbc1833",
+      "scanStatus": "fallback",
+      "findings": 63,
+      "byConfidence": {
+        "HIGH": 2,
+        "MEDIUM": 58,
+        "LOW": 3,
+        "UNKNOWN": 0
+      },
+      "deadLabels": 23,
+      "deadDetected": 23,
+      "deadDetectedHigh": 2,
+      "liveLabels": 10,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 5,
+      "falseHigh": [],
+      "missed": [],
+      "missedExpectHigh": []
+    },
+    {
+      "id": "uptime-kuma",
+      "mode": "fallback",
+      "commit": "345293f809d2baa6dfb7f9368fa40b4327c69d94",
+      "scanStatus": "fallback",
+      "findings": 44,
+      "byConfidence": {
+        "HIGH": 0,
+        "MEDIUM": 34,
+        "LOW": 0,
+        "UNKNOWN": 10
+      },
+      "deadLabels": 5,
+      "deadDetected": 5,
+      "deadDetectedHigh": 0,
+      "liveLabels": 8,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 4,
+      "falseHigh": [],
+      "missed": [],
+      "missedExpectHigh": [
+        "provedead-bench-inject/dead/cycle-left.mjs",
+        "provedead-bench-inject/dead/cycle-right.mjs"
+      ]
+    },
+    {
+      "id": "express",
+      "mode": "fallback",
+      "commit": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+      "scanStatus": "fallback",
+      "findings": 7,
+      "byConfidence": {
+        "HIGH": 2,
+        "MEDIUM": 5,
+        "LOW": 0,
+        "UNKNOWN": 0
+      },
+      "deadLabels": 3,
+      "deadDetected": 3,
+      "deadDetectedHigh": 2,
+      "liveLabels": 6,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 2,
+      "falseHigh": [],
+      "missed": [],
+      "missedExpectHigh": []
+    },
+    {
+      "id": "fastify",
+      "mode": "fallback",
+      "commit": "237b5e77cbffb1f1ff74a32ff03fe135cc6401a9",
+      "scanStatus": "fallback",
+      "findings": 15,
+      "byConfidence": {
+        "HIGH": 2,
+        "MEDIUM": 11,
+        "LOW": 2,
+        "UNKNOWN": 0
+      },
+      "deadLabels": 3,
+      "deadDetected": 3,
+      "deadDetectedHigh": 2,
+      "liveLabels": 6,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 2,
+      "falseHigh": [],
+      "missed": [],
+      "missedExpectHigh": []
+    },
+    {
+      "id": "excalidraw",
+      "mode": "fallback",
+      "commit": "0d9da45cd4662f75a024acaf31d35f4384b1df40",
+      "scanStatus": "fallback",
+      "findings": 67,
+      "byConfidence": {
+        "HIGH": 2,
+        "MEDIUM": 63,
+        "LOW": 2,
+        "UNKNOWN": 0
+      },
+      "deadLabels": 3,
+      "deadDetected": 3,
+      "deadDetectedHigh": 2,
+      "liveLabels": 6,
+      "liveHigh": 0,
+      "liveFlaggedBelowHigh": 2,
+      "falseHigh": [],
+      "missed": [],
+      "missedExpectHigh": []
+    }
+  ]
+}

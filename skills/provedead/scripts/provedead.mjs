@@ -2404,12 +2404,14 @@ function scanJsBuiltIn(
           if (dynamicLookup) {
             expHints.push('Repo contains computed bracket property lookups');
           }
+          const nsHint = dynamicNamespaceHint(trapIndex, rec.rel);
+          if (nsHint) expHints.push(nsHint);
           exportCandidates.push({
             file: rec.rel,
             name: sym,
             line,
             kind: 'export',
-            classification: expHints.length > 0 ? 'verify-dynamic-lookup' : 'candidate-dead',
+            classification: nsHint ? 'likely-trap' : expHints.length > 0 ? 'verify-dynamic-lookup' : 'candidate-dead',
             hints: expHints
           });
         }
@@ -2473,14 +2475,44 @@ function buildJsTrapIndex(scanRoot, srcRecords) {
   const dynImports = [];
   const globalDynamicCallers = [];
   let hasDynamicLookup = false;
+  // module rel -> first caller rel that reads its namespace with a computed key (`ns[fnName]`)
+  const dynamicNamespaceTargets = new Map();
+  const codeFileSet = new Set(srcRecords.map((r) => r.rel));
   // Require template interpolation or string concatenation inside `[...]` so numeric `arr[i + 1]` is not treated as dynamic dispatch.
   const dynamicLookupRe = /\[[^\]]*(?:\$\{|['"`][^\]'"]*['"`]\s*\+|\+\s*['"`])/;
+  // A key built first and used later: `const fnName = `apply${tier}Discount`; registry[fnName]`.
+  const builtKeyRe = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:`[^`]*\$\{|['"][^'"\n]*['"]\s*\+|[A-Za-z_$][\w$.]*\s*\+\s*['"`])/g;
+  // Namespace bindings whose exports can be reached by name at runtime.
+  const namespaceBindingRes = [
+    /import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]([^'"]+)['"]/g,
+    /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*\(?\s*(?:await\s+)?import\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)/g
+  ];
 
   for (const rec of srcRecords) {
     if (TEST_OR_CONFIG_FILE_RE.test(rec.rel)) continue;
     const stripped = rec.stripped;
     if (!hasDynamicLookup && dynamicLookupRe.test(stripped)) {
       hasDynamicLookup = true;
+    }
+    if (!hasDynamicLookup) {
+      for (const km of stripped.matchAll(builtKeyRe)) {
+        if (new RegExp(`\\[\\s*${escapeRegExp(km[1])}\\s*\\]`).test(stripped)) {
+          hasDynamicLookup = true;
+          break;
+        }
+      }
+    }
+    for (const re of namespaceBindingRes) {
+      for (const nm of stripped.matchAll(re)) {
+        const target = resolveRelativeModule(scanRoot, rec.rel, nm[2], codeFileSet);
+        if (!target || dynamicNamespaceTargets.has(target)) continue;
+        // Computed key that is not a plain string/number literal: `ns[name]`, `ns?.[`a${b}`]`.
+        const computedAccessRe = new RegExp(
+          `(?<![\\w$.])${escapeRegExp(nm[1])}\\s*(?:\\?\\.)?\\[\\s*(?!['"][^'"\\]]*['"]\\s*\\])(?!\\d+\\s*\\])`
+        );
+        if (computedAccessRe.test(stripped)) dynamicNamespaceTargets.set(target, rec.rel);
+      }
     }
     for (const m of stripped.matchAll(/new\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"`]([^'"`]+)['"`]/g)) {
       workers.push({ rel: rec.rel, spec: m[1] });
@@ -2506,7 +2538,13 @@ function buildJsTrapIndex(scanRoot, srcRecords) {
       globalDynamicCallers.push(rec.rel);
     }
   }
-  return { workers, dynImports, globalDynamicCallers, hasDynamicLookup };
+  return { workers, dynImports, globalDynamicCallers, hasDynamicLookup, dynamicNamespaceTargets };
+}
+
+// Exports of a module whose namespace is read with a computed key are reachable by name at runtime.
+function dynamicNamespaceHint(trapIndex, rel) {
+  const caller = trapIndex?.dynamicNamespaceTargets?.get(normalizeRelPath(rel));
+  return caller ? `Module namespace read with a computed key in ${caller} (exports reachable by name at runtime)` : null;
 }
 
 function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText, pkgEntries = []) {
@@ -3234,14 +3272,21 @@ async function cmdScan(flags) {
             for (const issue of parsed.issues ?? []) {
               const normFile = normalizeRelPath(issue.file ?? '');
               if (!normFile || isProtected(normFile)) continue;
+              const nsHint = dynamicNamespaceHint(trapIndex, normFile);
               for (const exp of issue.exports ?? []) {
+                const expHints = trapIndex.hasDynamicLookup ? ['Repo contains computed bracket property lookups'] : [];
+                if (nsHint) expHints.push(nsHint);
                 exportCandidates.push({
                   file: normFile,
                   name: exp.name,
                   line: exp.line,
                   kind: 'export',
-                  classification: trapIndex.hasDynamicLookup ? 'verify-dynamic-lookup' : 'candidate-dead',
-                  hints: trapIndex.hasDynamicLookup ? ['Repo contains computed bracket property lookups'] : []
+                  classification: nsHint
+                    ? 'likely-trap'
+                    : trapIndex.hasDynamicLookup
+                      ? 'verify-dynamic-lookup'
+                      : 'candidate-dead',
+                  hints: expHints
                 });
               }
             }

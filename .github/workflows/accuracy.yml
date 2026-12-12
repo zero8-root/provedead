@@ -1,0 +1,59 @@
+name: Accuracy
+
+# Scores the scanner against the pinned corpus in benchmarks/accuracy/corpus.json.
+# Fails if any HIGH (auto-cut eligible) finding is not a verified dead target, if a labeled
+# live trap is rated HIGH, or if verified dead targets found drop below baseline.json.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  accuracy:
+    name: Accuracy gate (pinned corpus)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Restore pinned corpus checkouts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: benchmarks/.corpus
+          key: provedead-corpus-${{ hashFiles('benchmarks/accuracy/corpus.json') }}
+
+      - name: Install pinned fixture analyzers (knip, eslint, typescript)
+        run: npm ci --prefix benchmarks/fixture --ignore-scripts --no-audit --no-fund
+
+      - name: Run accuracy benchmark
+        run: >
+          node benchmarks/accuracy/run.mjs
+          --json "$RUNNER_TEMP/accuracy.json"
+          --markdown "$RUNNER_TEMP/accuracy.md"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/accuracy.md" ]; then cat "$RUNNER_TEMP/accuracy.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: provedead-accuracy
+          path: |
+            ${{ runner.temp }}/accuracy.json
+            ${{ runner.temp }}/accuracy.md
+          if-no-files-found: ignore

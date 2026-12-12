@@ -3,3 +3,4 @@ dist/
 benchmarks/.runs/
 *.log
 .DS_Store
+benchmarks/.corpus/
