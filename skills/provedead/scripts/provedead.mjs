@@ -1077,12 +1077,15 @@ function findTrackedFileUnder(repoRoot, relPath) {
   if (!norm) return null;
   const raw = gitRaw(['--literal-pathspecs', 'ls-files', '-z'], repoRoot);
   if (!raw) return null;
-  const target = IS_CASE_INSENSITIVE_FS ? norm.toLowerCase() : norm;
+  // Always case-fold, even on case-sensitive Linux: this only ever decides what to REFUSE to delete,
+  // and the same `.provedead.json` / `--clean TESTS` may run on a teammate's macOS or Windows checkout,
+  // where `TESTS` is the tracked `tests/` directory.
+  const target = norm.toLowerCase();
   const prefix = `${target}/`;
   for (const file of raw.split('\0')) {
     if (!file) continue;
     const normFile = file.replace(/\\/g, '/');
-    const cmp = IS_CASE_INSENSITIVE_FS ? normFile.toLowerCase() : normFile;
+    const cmp = normFile.toLowerCase();
     if (cmp === target || cmp.startsWith(prefix)) {
       return normFile;
     }

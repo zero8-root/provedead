@@ -24,6 +24,7 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 - `scripts/release-check.mjs` and this changelog.
 
 ### Fixed
+- `--clean` now refuses a case variant of a tracked directory (`--clean TESTS` when `tests/` is tracked) on Linux too, not only on macOS and Windows. A shared `.provedead.json` can run on any teammate's checkout, and on a case-insensitive filesystem `TESTS` is the tracked `tests/` directory. This was the Linux CI failure since 0.5.7.
 - Adjacent wildcards in `package.json` `exports` patterns (`**/**/*`) are collapsed, so matching cannot backtrack heavily on large repos.
 
 ## [0.5.8] - 2026-12-12
