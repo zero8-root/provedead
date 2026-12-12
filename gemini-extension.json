@@ -1,6 +1,6 @@
 {
   "name": "provedead",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Prove code is dead before you cut it. Deterministic git & verification harness + Agent Skills for evidenced, reversible dead-code cleanup.",
   "contextFileName": "AGENTS.md"
 }

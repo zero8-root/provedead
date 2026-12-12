@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.6.1 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.7.0 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -36,7 +36,7 @@ import {
   parsePackageEntryHints
 } from './lib/pkg-entries.mjs';
 
-const VERSION = '0.6.1';
+const VERSION = '0.7.0';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

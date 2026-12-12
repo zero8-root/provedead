@@ -17,7 +17,7 @@
   <a href="https://github.com/zero8-root/provedead/actions/workflows/test.yml"><img alt="CI Tests" src="https://github.com/zero8-root/provedead/actions/workflows/test.yml/badge.svg"></a>
   <a href="https://github.com/zero8-root/provedead/actions/workflows/accuracy.yml"><img alt="Accuracy gate" src="https://github.com/zero8-root/provedead/actions/workflows/accuracy.yml/badge.svg"></a>
   <a href="https://github.com/marketplace/actions/provedead-read-only-scan"><img alt="GitHub Marketplace" src="https://img.shields.io/badge/GitHub%20Marketplace-Action-10b981?style=flat-square&logo=githubactions&logoColor=white"></a>
-  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.6.1-0f172a?style=flat-square"></a>
+  <a href="https://github.com/zero8-root/provedead/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.7.0-0f172a?style=flat-square"></a>
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D20-10b981?style=flat-square">
   <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
@@ -247,7 +247,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci # or pnpm/yarn/bun install so local analyzers are present
-      - uses: zero8-root/provedead@v0.6.1
+      - uses: zero8-root/provedead@v0.7.0
         with:
           post-pr-comment: 'true' # automatically skipped (non-fatal) on read-only fork/Dependabot PRs
           upload-artifact: 'true'
@@ -291,7 +291,7 @@ Any cut touching these paths is **blocked and reverted automatically** (exit cod
 | **Build, lint & configs** | `.provedead.json`, `tsconfig*`, `eslint*`, `biome.json`, `prettier*`, `babel*`, `vitest/jest/playwright/knip/next/vite/svelte/remix/tailwind/postcss/drizzle/tsup/esbuild` configs, `wrangler.*`, `prisma/schema.prisma` |
 | **CI, infra & migrations** | `.github/workflows/`, `Dockerfile`, `Makefile`, `.env*`, `migrations/`, `*_migrations/`, `alembic/` |
 
-**Runtime safety & verification layer (`v0.6.1`):**
+**Runtime safety & verification layer (`v0.7.0`):**
 
 - **Deterministic Confidence Engine + Runtime-Dispatch Path Guardrail (0 AI tokens):** `provedead scan` scores every candidate as `HIGH`, `MEDIUM`, `LOW`, or `UNKNOWN`, attaches module import impact (`imports`/`importedBy`), and caches unchanged repo scans in `.git/provedead-scan-cache.json`. Files inside runtime/registry convention directories (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `tasks/`, `listeners/`, `routes/`, `controllers/`, `workers/`) are automatically capped at `MEDIUM` (`NEEDS_REVIEW`) so `--mode auto` can never auto-delete DB- or registry-loaded code.
 - **Multi-Level Modes (`scan` / `assisted` / `auto`) & Confidence Lock:** Level 1 `scan` (including `scan --diff [base]`) is strictly read-only; Level 2 `assisted` (default) requires user review; Level 3 `auto` (`--mode auto`) mechanically refuses any cut without `--confidence HIGH` and blocks runtime-dispatch paths or framework-convention file deletions even if `--confidence HIGH` is passed. In **all** modes, `LOW` and `UNKNOWN` cuts are blocked (`exit 2`).
@@ -371,12 +371,12 @@ npm run release:check     # every version string matches package.json and CHANGE
 Every release is built by [.github/workflows/release.yml](./.github/workflows/release.yml) only after the consistency check, the tests on Ubuntu and Windows, and the accuracy gate pass. The source tarball is a plain `git archive` of the tag with `SHA256SUMS` and a GitHub build-provenance attestation:
 
 ```bash
-gh release download v0.6.1 -R zero8-root/provedead -p 'provedead-*.tar.gz' -p SHA256SUMS
+gh release download v0.7.0 -R zero8-root/provedead -p 'provedead-*.tar.gz' -p SHA256SUMS
 sha256sum -c SHA256SUMS
-gh attestation verify provedead-0.6.1.tar.gz -R zero8-root/provedead
+gh attestation verify provedead-0.7.0.tar.gz -R zero8-root/provedead
 
 # Rebuild it yourself from the tag: the output is byte-identical to the published tarball
-git -c core.autocrlf=false archive --format=tar.gz --prefix=provedead-0.6.1/ v0.6.1 | sha256sum
+git -c core.autocrlf=false archive --format=tar.gz --prefix=provedead-0.7.0/ v0.7.0 | sha256sum
 ```
 
 What changed between versions, including every change to detection behavior, is in [CHANGELOG.md](./CHANGELOG.md).

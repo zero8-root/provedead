@@ -1,9 +1,9 @@
 {
-  "version": "provedead 0.6.1",
+  "version": "provedead 0.7.0",
   "node": "v24.21.0",
   "platform": "win32-x64",
   "safetyPass": true,
-  "recallPass": false,
+  "recallPass": true,
   "totals": {
     "falseHigh": 0,
     "deadLabels": 52,
@@ -170,8 +170,7 @@
       "liveFlaggedBelowHigh": 59,
       "falseHigh": [],
       "missed": [],
-      "missedExpectHigh": [],
-      "recallRegression": "dead found 4 < baseline 17 (missed: none)"
+      "missedExpectHigh": []
     }
   ]
 }

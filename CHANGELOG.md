@@ -9,6 +9,11 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 ## [Unreleased]
 
 ### Detection behavior changes
+- None.
+
+## [0.7.0] - 2026-12-12
+
+### Detection behavior changes
 - **More `HIGH` in fallback mode (no local `knip`/`eslint`).** Before, fallback could only rate isolated dead cycles `HIGH`; every orphan file was `MEDIUM`, so `--mode auto` could cut almost nothing in real repositories. An orphan file (no importer and no mention of its path, basename or stem in any tracked text file) is now `HIGH` when all of these hold: it exports something; it is not under a script, example, benchmark, docs, `pages/`, `theme/`, `public/`, hidden or similar directory; its name is not a default entry (`index`, `main`, `server`, `polyfills`, `sw`, `setup*`...); it does not look like a standalone script (shebang, `process.argv`, `require.main`, `import.meta.main`, `.listen(`); no convention-loading framework (Nuxt, Astro, SvelteKit, Remix, Gatsby, Docusaurus, VitePress, Expo Router, `@fastify/autoload`, auto-import plugins...) is declared by the root or the file's own package; and no non-literal `import()`/`require()` can reach it (its own directory tree, directories it names, or a `'./prefix/' + x` concatenation). Otherwise the file stays `MEDIUM` with a `Not proven dead in fallback mode (capped at MEDIUM): <reason>` hint. On the pinned corpus this moves umami from 2/23 to 20/23 verified dead files at `HIGH`, with 0 false `HIGH`.
 - **Isolated dead cycles** in fallback mode now need the same proof: a cycle in a script directory, a convention-loaded package or a loader's reach is `MEDIUM` instead of `HIGH`.
 - **Monorepo workspaces:** every nested `package.json` is an entrypoint for its own directory (`main`, `module`, `types`, `bin`, `exports`, scripts), so a workspace package's entry file is no longer reported as an orphan. Exports reached from a non-private package's public entry through `export * from` or `export { a } from` chains are now `LOW · KEEP_TRAP` (`Re-exported through package.json public entrypoint ...`) instead of `MEDIUM`, and files under a package that exports `"./*"` are treated as public subpaths.
@@ -170,7 +175,8 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 ### Detection behavior changes
 - Initial release.
 
-[Unreleased]: https://github.com/zero8-root/provedead/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/zero8-root/provedead/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/zero8-root/provedead/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/zero8-root/provedead/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/zero8-root/provedead/compare/v0.5.8...v0.6.0
 [0.5.8]: https://github.com/zero8-root/provedead/compare/v0.5.7...v0.5.8
