@@ -2583,3 +2583,124 @@ test('stripJsComments handles export default /[/*]/ and ci-report --fail-on-dead
     safeRm(baseDir);
   }
 });
+
+test('fallback scanner ignores code inside template literals, handles Storybook conventions, scopes package.json index entrypoints, and reports exact declaration line numbers', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'storybook/stories'), { recursive: true });
+    mkdirSync(join(dir, 'www/src/Guide'), { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'recharts-like',
+          type: 'module',
+          main: 'dist/esm/index.js',
+          exports: {
+            './sub/*': './dist/sub/*.js'
+          },
+          scripts: { test: 'node tests/app.test.mjs', build: 'vite build' }
+        },
+        null,
+        2
+      )
+    );
+    mkdirSync(join(dir, 'src/sub'), { recursive: true });
+    writeFileSync(join(dir, 'src/index.ts'), '\uFEFFexport const publicApi = () => 1;\n');
+    writeFileSync(join(dir, 'src/sub/widget.ts'), 'export const widget = () => 2;\n');
+    // Dead file named `src/build.ts` must NOT be hidden by `scripts.build = "vite build"`!
+    writeFileSync(join(dir, 'src/build.ts'), 'export const deadBuildHelper = () => 3;\n');
+    // Blank lines above export must NOT shift reported line number, and code inside template literals must NOT produce false findings
+    writeFileSync(
+      join(dir, 'www/src/Guide/index.mjs'),
+      [
+        "import { add } from '../../../src/live.mjs';",
+        '',
+        '',
+        'const docExample = `',
+        "import { fakeUnused } from 'recharts';",
+        'export const fakeDocExport = 1;',
+        'function FakeDocComponent() { return null; }',
+        '`;',
+        '',
+        '',
+        'export const realUnusedGuideExport = () => add(1, 2);',
+        'export function GuidePage() { return docExample; }',
+        ''
+      ].join('\n')
+    );
+    writeFileSync(
+      join(dir, 'src/live.mjs'),
+      "import { GuidePage } from '../www/src/Guide/index.mjs';\nexport const add = (a, b) => (GuidePage ? a + b : 0);\n"
+    );
+    // Storybook story & manager files must not spam fallback candidates and must be auto-mode protected
+    writeFileSync(
+      join(dir, 'storybook/stories/Chart.stories.tsx'),
+      "import { add } from '../../src/live.mjs';\nexport default { title: 'Chart' };\nexport const DefaultStory = () => add(1, 2);\n"
+    );
+    writeFileSync(join(dir, 'storybook/manager.ts'), 'export const configured = true;\n');
+
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add template docs, nested index.tsx, and storybook files'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+
+    // 1. Template literal docs code must produce ZERO false exports or lint findings
+    assert.ok(
+      !parsed.exportCandidates.some((e) => e.name === 'fakeDocExport'),
+      `Template literal export must not be flagged: ${JSON.stringify(parsed.exportCandidates)}`
+    );
+    assert.ok(
+      !parsed.lintFindings.some((l) => /fakeUnused|FakeDocComponent/.test(l.message)),
+      `Template literal import/function must not be flagged: ${JSON.stringify(parsed.lintFindings)}`
+    );
+
+    // 2. Real export after blank lines reports EXACT line 11 and is NOT falsely tagged as package.json main entrypoint
+    const realExp = parsed.exportCandidates.find((e) => e.name === 'realUnusedGuideExport');
+    assert.ok(realExp, 'Expected realUnusedGuideExport to be detected');
+    assert.equal(realExp.line, 11, `Expected exact line 11 after blank lines, got ${realExp.line}`);
+    assert.ok(
+      !realExp.hints.some((h) => /package\.json public entrypoint/i.test(h)),
+      `Nested www/src/Guide/index.tsx must not match main: lib/index.js: ${realExp.hints.join('; ')}`
+    );
+
+    // 3. src/index.ts (with UTF-8 BOM on line 1) matches `dist/esm/index.js`, src/sub/widget.ts matches `./dist/sub/*.js`,
+    //    and dead `src/build.ts` is NOT falsely hidden by `scripts.build: "vite build"`!
+    const pubExp = parsed.exportCandidates.find((e) => e.file === 'src/index.ts' && e.name === 'publicApi');
+    assert.ok(pubExp, 'Expected src/index.ts publicApi export candidate (even with UTF-8 BOM on line 1)');
+    assert.ok(
+      pubExp.hints.some((h) => /package\.json public entrypoint/i.test(h)),
+      'src/index.ts should match main: dist/esm/index.js'
+    );
+    const subExp = parsed.exportCandidates.find((e) => e.file === 'src/sub/widget.ts' && e.name === 'widget');
+    assert.ok(subExp?.hints.some((h) => /package\.json public entrypoint/i.test(h)), 'Wildcard exports ./dist/sub/*.js must match src/sub/widget.ts');
+    assert.ok(
+      parsed.fileCandidates.some((c) => c.file === 'src/build.ts'),
+      'Dead src/build.ts must NOT be hidden by bare script word "build"'
+    );
+
+    // 4. Storybook files & CSF story exports must NOT spam fallback findings
+    assert.ok(
+      !parsed.fileCandidates.some((c) => c.file.includes('storybook/')),
+      `Storybook files should not spam fileCandidates: ${JSON.stringify(parsed.fileCandidates)}`
+    );
+    assert.ok(
+      !parsed.exportCandidates.some((e) => e.file.includes('.stories.')),
+      `Storybook CSF exports should not spam exportCandidates: ${JSON.stringify(parsed.exportCandidates)}`
+    );
+
+    // 5. Auto mode mechanically blocks deleting Storybook files even with --confidence HIGH
+    assert.equal(runProvedead(['init', '--mode', 'auto', '--verify', 'node tests/app.test.mjs'], dir).status, 0);
+    rmSync(join(dir, 'storybook/stories/Chart.stories.tsx'));
+    const blockedStory = runProvedead(
+      ['commit-cut', '--confidence', 'HIGH', '--reason', 'try deleting storybook file'],
+      dir
+    );
+    assert.equal(blockedStory.status, 2, 'Auto mode must block deleting Storybook convention files');
+    assert.equal(existsSync(join(dir, 'storybook/stories/Chart.stories.tsx')), true);
+  } finally {
+    safeRm(dir);
+  }
+});

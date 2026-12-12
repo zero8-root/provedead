@@ -1646,7 +1646,7 @@ const JS_TS_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'
 const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|ico|svg|woff2?|ttf|eot|pdf|zip|tar|gz|mp4|mp3|wav|lockb)$/i;
 const SKIP_SCAN_DIR_RE = /(^|\/)(node_modules|\.git|dist|build|\.next|out|coverage|vendor|\.venv|venv|__pycache__|target)(\/|$)/i;
 const TEST_OR_CONFIG_FILE_RE =
-  /(^|\/)(tests?|__tests__|__snapshots__|fixtures?|(?:[a-z0-9_-]*_)?migrations?|alembic)\/|(\.(test|spec|d)\.[^/]+$)|(\.(config)\.[^/]+$)|(^|\/)(test_[^/]+\.py|[^/]+_test\.(py|go)|conftest\.py|\.[^/]+\.(?:js|cjs|mjs|ts)|knip\.[^/]+|knexfile\.[^/]+)$/i;
+  /(^|\/)(tests?|__tests__|__snapshots__|fixtures?|(?:[a-z0-9_-]*_)?migrations?|alembic)\/|(\.(test|spec|stories|d)\.[^/]+$)|(\.(config)\.[^/]+$)|(^|\/)(test_[^/]+\.py|[^/]+_test\.(py|go)|conftest\.py|\.[^/]+\.(?:js|cjs|mjs|ts)|\.?storybook\/(?:main|preview|manager)\.[^/]+|knip\.[^/]+|knexfile\.[^/]+)$/i;
 
 function listTrackedFilesInDir(scanRoot) {
   try {
@@ -1683,9 +1683,10 @@ const REGEX_PREFIX_WORDS = new Set([
 
 const CONTROL_PAREN_WORDS = new Set(['if', 'while', 'for', 'with']);
 
-function stripJsComments(source) {
+function lexJsSource(source) {
   const len = source.length;
   let out = '';
+  let code = '';
   let i = 0;
   let lastSig = '';
   let lastWord = '';
@@ -1707,16 +1708,20 @@ function stripJsComments(source) {
       const ch = source[i];
       if (ch === '\\' && source[i + 1] === '\r' && source[i + 2] === '\n') {
         out += '\\\r\n';
+        code += ' \r\n';
         i += 3;
         continue;
       }
       if (ch === '\\' && i + 1 < len) {
-        out += ch + source[i + 1];
+        const nxt = source[i + 1];
+        out += ch + nxt;
+        code += nxt === '\n' ? ' \n' : '  ';
         i += 2;
         continue;
       }
       if (ch === '`') {
         out += ch;
+        code += ch;
         i += 1;
         lastSig = '`';
         prevWord = lastWord;
@@ -1726,6 +1731,7 @@ function stripJsComments(source) {
       }
       if (ch === '$' && source[i + 1] === '{') {
         out += '${';
+        code += '${';
         i += 2;
         lastSig = '{';
         prevWord = lastWord;
@@ -1735,6 +1741,7 @@ function stripJsComments(source) {
         return;
       }
       out += ch;
+      code += ch === '\n' ? '\n' : ' ';
       i += 1;
     }
   };
@@ -1747,20 +1754,25 @@ function stripJsComments(source) {
     if (ch === "'" || ch === '"') {
       const quote = ch;
       out += ch;
+      code += ch;
       i += 1;
       while (i < len) {
         const c = source[i];
         if (c === '\\' && source[i + 1] === '\r' && source[i + 2] === '\n') {
           out += '\\\r\n';
+          code += ' \r\n';
           i += 3;
           continue;
         }
         if (c === '\\' && i + 1 < len) {
-          out += c + source[i + 1];
+          const nxt = source[i + 1];
+          out += c + nxt;
+          code += nxt === '\n' ? ' \n' : '  ';
           i += 2;
           continue;
         }
         out += c;
+        code += c === quote || c === '\n' ? c : ' ';
         i += 1;
         if (c === quote || c === '\n') break;
       }
@@ -1774,6 +1786,7 @@ function stripJsComments(source) {
     // Template literal
     if (ch === '`') {
       out += ch;
+      code += ch;
       i += 1;
       scanTemplateBody();
       continue;
@@ -1787,6 +1800,7 @@ function stripJsComments(source) {
         if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
           templateBraceDepths.pop();
           out += '}';
+          code += '}';
           i += 1;
           scanTemplateBody();
           continue;
@@ -1805,13 +1819,17 @@ function stripJsComments(source) {
     // Block comment `/* ... */` (preserve newlines so line numbers remain exact)
     if (ch === '/' && next === '*') {
       out += ' ';
+      code += ' ';
       i += 2;
       while (i < len) {
         if (source[i] === '*' && source[i + 1] === '/') {
           i += 2;
           break;
         }
-        if (source[i] === '\n') out += '\n';
+        if (source[i] === '\n') {
+          out += '\n';
+          code += '\n';
+        }
         i += 1;
       }
       continue;
@@ -1820,21 +1838,25 @@ function stripJsComments(source) {
     // Regex literal `/.../flags` (never treat JSX closing `</Tag>`, `</>` or self-closing `/>` as regex)
     if (ch === '/' && next && next !== '/' && next !== '*' && next !== '>' && source[i - 1] !== '<' && canStartRegex()) {
       out += ch;
+      code += ch;
       i += 1;
       let inClass = false;
       while (i < len) {
         const c = source[i];
         if (c === '\\' && i + 1 < len) {
-          out += c + source[i + 1];
+          const nxt = source[i + 1];
+          out += c + nxt;
+          code += nxt === '\n' ? ' \n' : '  ';
           i += 2;
           continue;
         }
         if (c === '[') inClass = true;
         else if (c === ']') inClass = false;
         out += c;
+        const closing = (c === '/' && !inClass) || c === '\n';
+        code += closing ? c : ' ';
         i += 1;
-        if (c === '/' && !inClass) break;
-        if (c === '\n') break;
+        if (closing) break;
       }
       lastSig = '/';
       prevWord = lastWord;
@@ -1852,6 +1874,7 @@ function stripJsComments(source) {
         i += 1;
       }
       out += word;
+      code += word;
       const isMemberProp = lastSig === '.';
       prevWord = lastWord;
       lastWord = isMemberProp ? '' : word;
@@ -1861,6 +1884,7 @@ function stripJsComments(source) {
     }
 
     out += ch;
+    code += ch;
     if (!/\s/.test(ch)) {
       if (ch === '(') {
         const isControlParen =
@@ -1879,7 +1903,11 @@ function stripJsComments(source) {
     i += 1;
   }
 
-  return out;
+  return { stripped: out, codeOnly: code };
+}
+
+function stripJsComments(source) {
+  return lexJsSource(source).stripped;
 }
 
 function escapeRegExp(s) {
@@ -1898,26 +1926,84 @@ function lineNumberAt(text, index) {
   return line;
 }
 
-function parsePackageEntryHints(pkgObj) {
-  const refs = new Set();
-  const collect = (val) => {
+function parsePackageEntryHints(pkgObj, includeScripts = true) {
+  const pathRefs = new Set();
+  const scriptRefs = new Set();
+  const collect = (val, bucket) => {
     if (typeof val === 'string') {
-      refs.add(val.replace(/\\/g, '/').replace(/^\.\//, ''));
+      const cleaned = val.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+      if (cleaned) bucket.add(cleaned);
     } else if (Array.isArray(val)) {
-      for (const v of val) collect(v);
+      for (const v of val) collect(v, bucket);
     } else if (val && typeof val === 'object') {
-      for (const v of Object.values(val)) collect(v);
+      for (const v of Object.values(val)) collect(v, bucket);
     }
   };
   if (pkgObj) {
-    collect(pkgObj.main);
-    collect(pkgObj.module);
-    collect(pkgObj.types);
-    collect(pkgObj.bin);
-    collect(pkgObj.exports);
-    collect(pkgObj.scripts);
+    collect(pkgObj.main, pathRefs);
+    collect(pkgObj.module, pathRefs);
+    collect(pkgObj.types, pathRefs);
+    collect(pkgObj.typings, pathRefs);
+    collect(pkgObj.bin, pathRefs);
+    collect(pkgObj.exports, pathRefs);
+    if (includeScripts) collect(pkgObj.scripts, scriptRefs);
   }
-  return Array.from(refs);
+  return {
+    paths: Array.from(pathRefs),
+    scripts: Array.from(scriptRefs)
+  };
+}
+
+const PKG_ROOT_PREFIX_RE = /^(?:(?:dist|build|lib|es|es6|esm|cjs|types|out|src)\/)+/i;
+const PKG_EXT_RE = /\.(?:[mc]?[jt]sx?|d\.[mc]?ts)$/i;
+
+function normalizePkgComparable(relPath) {
+  return String(relPath ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(PKG_ROOT_PREFIX_RE, '')
+    .replace(PKG_EXT_RE, '');
+}
+
+function matchesComparablePattern(patternComparable, targetComparable) {
+  if (!patternComparable || !targetComparable) return false;
+  if (patternComparable === targetComparable) return true;
+  if (patternComparable.includes('*')) {
+    const regexStr = `^${patternComparable.split('*').map(escapeRegExp).join('.+')}$`;
+    return new RegExp(regexStr).test(targetComparable);
+  }
+  return false;
+}
+
+function matchesPkgEntries(rel, entries) {
+  const normRel = rel.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  const relNoExt = normRel.replace(PKG_EXT_RE, '');
+  const relComparable = normalizePkgComparable(normRel);
+  const pathEntries = Array.isArray(entries) ? entries : entries?.paths ?? [];
+  const scriptEntries = Array.isArray(entries) ? [] : entries?.scripts ?? [];
+
+  for (const rawEntry of pathEntries) {
+    const entry = rawEntry.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    if (!entry) continue;
+    if (entry === normRel || entry.replace(PKG_EXT_RE, '') === relNoExt) return true;
+    if (matchesComparablePattern(normalizePkgComparable(entry), relComparable)) return true;
+  }
+
+  for (const rawScript of scriptEntries) {
+    const tokens = rawScript
+      .split(/[\s'"`&|;()]+/)
+      .map((t) => t.replace(/^--[A-Za-z0-9_-]+=/, '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, ''))
+      .filter(Boolean);
+    for (const tok of tokens) {
+      // Only match script tokens that look like file paths (contain `/` or a JS/TS extension),
+      // so bare shell words like `node`, `test`, `build`, `dev` never hide `src/node.ts` or `src/build.ts`.
+      if (!tok.includes('/') && !PKG_EXT_RE.test(tok)) continue;
+      if (tok === normRel || tok.replace(PKG_EXT_RE, '') === relNoExt) return true;
+      if (matchesComparablePattern(normalizePkgComparable(tok), relComparable)) return true;
+    }
+  }
+  return false;
 }
 
 function isPackagedFile(rel, pkgObj) {
@@ -2035,15 +2121,13 @@ function scanJsBuiltIn(
 ) {
   const nonTestCode = srcRecords.filter((r) => !TEST_OR_CONFIG_FILE_RE.test(r.rel) && !isProtected(r.rel));
   const strippedByRel = new Map(srcRecords.map((r) => [r.rel, r.stripped]));
-  const pkgEntries = parsePackageEntryHints(pkgObj);
+  const allPkgEntries = parsePackageEntryHints(pkgObj, true);
+  const publicPkgEntries = parsePackageEntryHints(pkgObj, false);
   const dynamicLookup = trapIndex.hasDynamicLookup;
   const flaggedFiles = new Set();
 
-  const matchesPkgEntry = (rel) => {
-    const base = basename(rel);
-    const stem = base.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
-    return pkgEntries.some((e) => e.includes(rel) || e.includes(base) || (stem.length > 2 && e.includes(`/${stem}.`)));
-  };
+  const matchesPkgEntry = (rel) => matchesPkgEntries(rel, allPkgEntries);
+  const matchesPublicPkgEntry = (rel) => matchesPkgEntries(rel, publicPkgEntries);
 
   // 1a. Orphan file check across resolved import graph AND ALL tracked text files
   //     (using comment-stripped JS/TS code so commented-out imports never hide dead files)
@@ -2062,9 +2146,11 @@ function scanJsBuiltIn(
         if (other === rel) continue;
         const searchable = strippedByRel.get(other) ?? content;
         const matched =
-          searchable.includes(rel) ||
-          searchable.includes(base) ||
-          (stemRefRe !== null && stemRefRe.test(searchable));
+          other === 'package.json'
+            ? searchable.includes(rel)
+            : searchable.includes(rel) ||
+              searchable.includes(base) ||
+              (stemRefRe !== null && stemRefRe.test(searchable));
         if (!matched) continue;
         if (other.endsWith('.md') || other.startsWith('docs/')) {
           docRefs.push(other);
@@ -2076,7 +2162,7 @@ function scanJsBuiltIn(
     }
 
     if (!hasRuntimeRef) {
-      const hints = detectJsTrapHints(scanRoot, rel, trapIndex, pkgRaw, configText);
+      const hints = detectJsTrapHints(scanRoot, rel, trapIndex, pkgRaw, configText, allPkgEntries);
       if (docRefs.length > 0) {
         hints.push(`Referenced in documentation (${docRefs.slice(0, 2).join(', ')}) — possible manual CLI or release script`);
       }
@@ -2132,7 +2218,7 @@ function scanJsBuiltIn(
         hasExternalCaller = true;
         break;
       }
-      const trapHints = detectJsTrapHints(scanRoot, rel, trapIndex, pkgRaw, configText);
+      const trapHints = detectJsTrapHints(scanRoot, rel, trapIndex, pkgRaw, configText, allPkgEntries);
       const directTraps = trapHints.filter((h) => !GLOBAL_DYNAMIC_HINT_RE.test(h));
       if (directTraps.length > 0) {
         hasExternalCaller = true;
@@ -2145,7 +2231,13 @@ function scanJsBuiltIn(
       for (const [other, oc] of textMap.entries()) {
         if (compSet.has(other)) continue;
         const searchable = strippedByRel.get(other) ?? oc;
-        if (searchable.includes(rel) || searchable.includes(base) || (stemRefRe !== null && stemRefRe.test(searchable))) {
+        const matchedOther =
+          other === 'package.json'
+            ? searchable.includes(rel)
+            : searchable.includes(rel) ||
+              searchable.includes(base) ||
+              (stemRefRe !== null && stemRefRe.test(searchable));
+        if (matchedOther) {
           hasExternalCaller = true;
           break;
         }
@@ -2169,26 +2261,30 @@ function scanJsBuiltIn(
   }
 
   // 2. Unused exports, unused imports, and unused top-level local functions
-  const exportDeclRe = /^\s*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
+  // Extract declarations from `codeOnly` (string/template/regex literal bodies masked) so example code
+  // inside template strings never triggers false findings, while keeping `stripped` for reference lookups.
+  // Use `^[ \t]*` (not `^\s*`) so blank lines above a declaration never shift the reported line number.
+  const exportDeclRe = /^[ \t]*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
   const cjsExportsRe = /module\.exports\s*=\s*\{([\s\S]*?)\}/g;
-  const importNamedRe = /^\s*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"][^'"]+['"]/gm;
-  const reqNamedRe = /^\s*const\s+\{([^}]+)\}\s*=\s*require\(['"][^'"]+['"]\)/gm;
+  const importNamedRe = /^[ \t]*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"][^'"]+['"]/gm;
+  const reqNamedRe = /^[ \t]*const\s+\{([^}]+)\}\s*=\s*require\(['"][^'"]+['"]\)/gm;
   const localFnRe = /^(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm;
 
   for (const rec of nonTestCode) {
     const stripped = rec.stripped;
+    const codeOnly = rec.codeOnly ?? stripped;
 
     // 2a. Unused runtime exports (only flag when 0 external refs AND 0 internal uses after declaration)
     const exportedSyms = new Map(); // name -> line
     const cjsExportedNames = new Set();
     exportDeclRe.lastIndex = 0;
     let m;
-    while ((m = exportDeclRe.exec(stripped)) !== null) {
-      exportedSyms.set(m[1], lineNumberAt(stripped, m.index));
+    while ((m = exportDeclRe.exec(codeOnly)) !== null) {
+      exportedSyms.set(m[1], lineNumberAt(codeOnly, m.index));
     }
     cjsExportsRe.lastIndex = 0;
-    while ((m = cjsExportsRe.exec(stripped)) !== null) {
-      const baseLine = lineNumberAt(stripped, m.index);
+    while ((m = cjsExportsRe.exec(codeOnly)) !== null) {
+      const baseLine = lineNumberAt(codeOnly, m.index);
       for (const part of m[1].split(',')) {
         const key = part.trim().split(/[\s:]/)[0];
         if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)) {
@@ -2216,7 +2312,7 @@ function scanJsBuiltIn(
         const minSelf = cjsExportedNames.has(sym) ? 2 : 1;
         if (selfMatches <= minSelf) {
           const expHints = [];
-          if (matchesPkgEntry(rec.rel)) {
+          if (matchesPublicPkgEntry(rec.rel)) {
             expHints.push('Exported from package.json public entrypoint (verify external consumers)');
           }
           if (dynamicLookup) {
@@ -2237,8 +2333,8 @@ function scanJsBuiltIn(
     // 2b. Unused named imports
     for (const re of [importNamedRe, reqNamedRe]) {
       re.lastIndex = 0;
-      while ((m = re.exec(stripped)) !== null) {
-        const line = lineNumberAt(stripped, m.index);
+      while ((m = re.exec(codeOnly)) !== null) {
+        const line = lineNumberAt(codeOnly, m.index);
         const names = m[1]
           .split(',')
           .map((s) => s.trim().replace(/^type\s+/, ''))
@@ -2266,12 +2362,12 @@ function scanJsBuiltIn(
 
     // 2c. Unused top-level local functions (not exported and never referenced in own file)
     localFnRe.lastIndex = 0;
-    while ((m = localFnRe.exec(stripped)) !== null) {
+    while ((m = localFnRe.exec(codeOnly)) !== null) {
       const name = m[1];
       if (exportedSyms.has(name) || name.startsWith('_')) continue;
       const count = (stripped.match(identifierRegex(name, 'g')) ?? []).length;
       if (count <= 1) {
-        const line = lineNumberAt(stripped, m.index);
+        const line = lineNumberAt(codeOnly, m.index);
         lintFindings.push({
           file: rec.rel,
           line,
@@ -2327,14 +2423,18 @@ function buildJsTrapIndex(scanRoot, srcRecords) {
   return { workers, dynImports, globalDynamicCallers, hasDynamicLookup };
 }
 
-function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText) {
+function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText, pkgEntries = []) {
   const hints = [];
   const norm = filePath.replace(/\\/g, '/');
   const stem = basename(norm).replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
   const dir = dirname(norm);
   const escStem = escapeRegExp(stem);
 
-  if (pkgRaw && new RegExp(`["'/]${escStem}(?:\\.[a-z]+)?["']`).test(pkgRaw)) {
+  if (
+    pkgRaw &&
+    (matchesPkgEntries(norm, pkgEntries) ||
+      (stem.length > 2 && stem !== 'index' && new RegExp(`["'/]${escStem}(?:\\.[a-z]+)?["']`).test(pkgRaw)))
+  ) {
     hints.push('Referenced in package.json (possible exports/bin/main/scripts entrypoint)');
   }
   if (configJsonText && new RegExp(`["']${escStem}["']`).test(configJsonText)) {
@@ -2342,6 +2442,9 @@ function detectJsTrapHints(scanRoot, filePath, trapIndex, pkgRaw, configJsonText
   }
   if (isNextJsConventionFile(norm)) {
     hints.push('Matches framework file-convention entrypoint (Next.js/App Router)');
+  }
+  if (isStorybookConventionFile(norm)) {
+    hints.push('Matches framework file-convention entrypoint (Storybook)');
   }
 
   for (const w of trapIndex.workers) {
@@ -2611,7 +2714,7 @@ function buildJsImportGraph(scanRoot, srcRecords) {
   const importSpecRe =
     /(?:(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\))/g;
   for (const rec of srcRecords) {
-    const stripped = rec.stripped ?? stripJsComments(rec.content);
+    const stripped = rec.stripped ?? lexJsSource(rec.content).stripped;
     importSpecRe.lastIndex = 0;
     let m;
     while ((m = importSpecRe.exec(stripped)) !== null) {
@@ -2636,6 +2739,13 @@ const NEXTJS_ROOT_CONVENTION_FILE_RE =
   /^(?:(?:apps|packages)\/[^/]+\/)?(?:src\/)?(?:middleware|proxy|instrumentation)\.(?:[mc]?[jt]sx?)$/i;
 const NEXTJS_PAGES_CONVENTION_FILE_RE =
   /(^|\/)(?:src\/)?pages\/(?:_app|_document|_error|404|500|api\/.+)\.(?:[mc]?[jt]sx?)$/i;
+
+const STORYBOOK_CONVENTION_FILE_RE =
+  /(?:^|\/)(?:\.?storybook\/(?:main|preview|manager)\.(?:[mc]?[jt]sx?)|[^/]+\.stories\.(?:[mc]?[jt]sx?))$/i;
+
+function isStorybookConventionFile(filePath) {
+  return STORYBOOK_CONVENTION_FILE_RE.test(normalizeRelPath(filePath));
+}
 
 function isNextJsConventionFile(filePath) {
   const norm = normalizeRelPath(filePath);
@@ -2683,6 +2793,7 @@ const NEXTJS_RESERVED_EXPORTS = new Set([
 function isFrameworkReservedExport(filePath, symbolName) {
   const norm = normalizeRelPath(filePath);
   if (!JS_TS_EXT_RE.test(norm)) return false;
+  if (isStorybookConventionFile(norm)) return true;
   if (!NEXTJS_RESERVED_EXPORTS.has(symbolName)) return false;
   if (isNextJsConventionFile(norm)) return true;
   if (
@@ -2979,7 +3090,7 @@ async function cmdScan(flags) {
       try {
         const st = lstatSync(abs);
         if (!st.isFile() || st.size > 512 * 1024) continue;
-        textMap.set(rel, readFileSync(abs, 'utf8'));
+        textMap.set(rel, readFileSync(abs, 'utf8').replace(/^\uFEFF/, ''));
       } catch {
         // skip unreadable
       }
@@ -3000,11 +3111,13 @@ async function cmdScan(flags) {
     const srcRecords = [];
     for (const [rel, content] of textMap.entries()) {
       if (JS_TS_EXTS.some((ext) => rel.endsWith(ext))) {
-        srcRecords.push({ abs: resolve(scanRoot, rel), rel, content, stripped: stripJsComments(content) });
+        const { stripped, codeOnly } = lexJsSource(content);
+        srcRecords.push({ abs: resolve(scanRoot, rel), rel, content, stripped, codeOnly });
       }
     }
     jsImportGraph = buildJsImportGraph(scanRoot, srcRecords);
     const trapIndex = buildJsTrapIndex(scanRoot, srcRecords);
+    const allPkgEntries = parsePackageEntryHints(pkgObj, true);
 
     const knipBin = findLocalBin(scanRoot, repoRoot, 'knip');
     if (knipBin) {
@@ -3024,7 +3137,7 @@ async function cmdScan(flags) {
             for (const f of parsed.files ?? []) {
               const normF = normalizeRelPath(f);
               if (isProtected(normF)) continue;
-              const hints = detectJsTrapHints(scanRoot, normF, trapIndex, pkgRaw, configText);
+              const hints = detectJsTrapHints(scanRoot, normF, trapIndex, pkgRaw, configText, allPkgEntries);
               const hasDirectTrap = hints.some((h) => !GLOBAL_DYNAMIC_HINT_RE.test(h));
               fileCandidates.push({
                 file: normF,
@@ -3206,9 +3319,14 @@ async function cmdScan(flags) {
 
   for (const e of exportCandidates) {
     const hints = Array.isArray(e.hints) ? [...e.hints] : [];
+    const isStorybookExport = isStorybookConventionFile(e.file);
     const isFrameworkExport = isFrameworkReservedExport(e.file, e.name);
     if (isFrameworkExport) {
-      hints.push('Matches framework reserved export (Next.js/App Router)');
+      hints.push(
+        isStorybookExport
+          ? 'Matches framework reserved export (Storybook)'
+          : 'Matches framework reserved export (Next.js/App Router)'
+      );
       e.classification = 'likely-trap';
     }
     const hasDynamicLookup = e.classification === 'verify-dynamic-lookup' || hints.some((h) => /bracket property|dynamic/i.test(h));
@@ -3517,7 +3635,7 @@ function getAutoGuardViolations(repoRoot, files) {
     if (RUNTIME_DISPATCH_PATH_RE.test(norm)) {
       found.push(`runtime-dispatch:${norm}`);
     }
-    if (isNextJsConventionFile(norm) && !existsSync(resolve(repoRoot, rel))) {
+    if ((isNextJsConventionFile(norm) || isStorybookConventionFile(norm)) && !existsSync(resolve(repoRoot, rel))) {
       found.push(`framework-convention:${norm}`);
     }
   }
