@@ -141,3 +141,24 @@ test('joinScriptCwd normalizes ., .., backslashes and trailing slashes', () => {
   assert.equal(joinScriptCwd('apps', '..\\tools'), 'tools');
   assert.equal(joinScriptCwd('apps/web', '../..'), '');
 });
+
+test('collectNestedPackages + matchesNestedPackageEntry resolve entries relative to each package', async () => {
+  const { collectNestedPackages, matchesNestedPackageEntry, findConventionLoaders } = await import(
+    '../../skills/provedead/scripts/lib/pkg-entries.mjs'
+  );
+  const files = new Map([
+    ['package.json', '{"name":"root","workspaces":["packages/*"]}'],
+    ['packages/a/package.json', JSON.stringify({ name: '@x/a', main: 'dist/index.js', bin: { a: './bin/a.js' } })],
+    ['packages/b/package.json', JSON.stringify({ name: '@x/b', private: true, exports: { '.': './src/main.ts' } })],
+    ['packages/broken/package.json', '{ not json'],
+    ['docs/package.json', JSON.stringify({ devDependencies: { '@docusaurus/core': '3' } })]
+  ]);
+  const pkgs = collectNestedPackages(files);
+  assert.deepEqual(pkgs.map((p) => p.dir).sort(), ['docs', 'packages/a', 'packages/b']);
+  assert.equal(matchesNestedPackageEntry('packages/a/src/index.ts', pkgs)?.dir, 'packages/a');
+  assert.equal(matchesNestedPackageEntry('packages/a/bin/a.js', pkgs)?.dir, 'packages/a');
+  assert.equal(matchesNestedPackageEntry('packages/b/src/index.ts', pkgs), null, 'packages/a main must not leak into packages/b');
+  assert.equal(matchesNestedPackageEntry('packages/b/src/main.ts', pkgs, { publicOnly: true })?.private, true);
+  assert.equal(matchesNestedPackageEntry('src/index.ts', pkgs), null);
+  assert.deepEqual(findConventionLoaders(pkgs.map((p) => p.manifest)), ['@docusaurus/core']);
+});

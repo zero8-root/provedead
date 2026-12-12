@@ -17,6 +17,7 @@ argument-hint: "[scan|assisted|auto|diff|board]"
 
 **Honest scope:**
 - **Static `HIGH` ≠ 100% production guarantee.** `HIGH` means zero static/local references were found in the repository; external webhooks, DB/CMS-driven plugin registries, or reflection outside local tests can still exist. Paths matching runtime-dispatch conventions (`plugins/`, `handlers/`, `webhooks/`, `jobs/`, `cron/`, `routes/`, `controllers/`, `workers/`, etc.) are capped at `MEDIUM` (`NEEDS_REVIEW`) automatically.
+- **Fallback `HIGH` needs proof, not just zero references.** Without local `knip`/`eslint`, an orphan file is `HIGH` only if it exports something, lives outside script/example/docs/framework-convention directories, is not named like a default entry, and no convention-loading framework or non-literal `import()`/`require()` can reach it; otherwise it stays `MEDIUM` with a `Not proven dead in fallback mode` hint naming the reason. Exports re-exported through a public (non-private) workspace package index are `LOW` (public API).
 - **Rollback restores git and local files only.** It cannot reverse external side effects (never use a verify command that mutates a production database or calls live external APIs).
 
 ---

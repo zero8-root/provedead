@@ -1104,6 +1104,8 @@ test('scan computes deterministic confidence levels (HIGH/MEDIUM/LOW) and module
     writeFileSync(join(dir, 'src/cyc-b.mjs'), "import { a } from './cyc-a.mjs';\nexport const b = () => a();\n");
     writeFileSync(join(dir, 'src/manual-cli.mjs'), 'console.log("cli");\n');
     writeFileSync(join(dir, 'docs/CLI.md'), 'Run `node src/manual-cli.mjs`\n');
+    // Orphan that exports nothing: only runnable as a standalone script, so not provable in fallback mode
+    writeFileSync(join(dir, 'src/side-effect-only.mjs'), 'globalThis.flag = true;\n');
     git(['add', '-A'], dir);
     git(['commit', '-m', 'init'], dir);
 
@@ -1117,7 +1119,10 @@ test('scan computes deterministic confidence levels (HIGH/MEDIUM/LOW) and module
     assert.deepEqual(byFile.get('src/cyc-a.mjs').impact.imports, ['src/cyc-b.mjs']);
     assert.deepEqual(byFile.get('src/cyc-a.mjs').impact.importedBy, ['src/cyc-b.mjs']);
 
-    assert.equal(byFile.get('src/orphan.mjs').confidence, 'MEDIUM');
+    // Fallback orphans are HIGH only with full proof (exports something, ordinary path, no loader can reach it)
+    assert.equal(byFile.get('src/orphan.mjs').confidence, 'HIGH');
+    assert.equal(byFile.get('src/side-effect-only.mjs').confidence, 'MEDIUM');
+    assert.ok(byFile.get('src/side-effect-only.mjs').hints.some((h) => /exports nothing/.test(h)));
     assert.equal(byFile.get('src/manual-cli.mjs').confidence, 'LOW');
     assert.equal(byFile.get('src/manual-cli.mjs').action, 'KEEP_TRAP');
     assert.ok(json.summary.byConfidence.HIGH >= 2);
@@ -2870,6 +2875,82 @@ test('knip mode never rates exports HIGH when their module namespace is read wit
     }
     // A key built in a variable first still counts as a repo-wide dynamic lookup, so other exports drop to MEDIUM
     assert.equal(byName.reallyUnused?.confidence, 'MEDIUM', JSON.stringify(byName.reallyUnused));
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('fallback HIGH needs proof: provable orphans are HIGH, scripts/entry stems/loader dirs stay MEDIUM with the reason', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'src/features/billing'), { recursive: true });
+    mkdirSync(join(dir, 'src/handlers'), { recursive: true });
+    mkdirSync(join(dir, 'src/boot'), { recursive: true });
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(join(dir, 'src/features/billing/staleInvoiceBanner.ts'), 'export function staleInvoiceBanner() {\n  return 1;\n}\n');
+    writeFileSync(join(dir, 'scripts/oneOffMigrateThing.mjs'), 'export const run = () => 1;\n');
+    writeFileSync(join(dir, 'src/polyfills.ts'), 'export const p = 1;\n');
+    writeFileSync(join(dir, 'src/standaloneReport.mjs'), "console.log('report');\n");
+    // Opaque loader naming a directory: everything under handlers/ may be loaded at runtime
+    writeFileSync(
+      join(dir, 'src/boot/loadAll.mjs'),
+      "import { readdirSync } from 'node:fs';\nexport async function loadAll(base) {\n  for (const f of readdirSync(base + '/src/handlers')) await import(base + '/src/handlers/' + f);\n}\n"
+    );
+    writeFileSync(join(dir, 'src/handlersOnly.mjs'), "import { loadAll } from './boot/loadAll.mjs';\nexport default loadAll;\n");
+    writeFileSync(join(dir, 'src/handlers/refundIssued.mjs'), 'export const onRefund = () => 1;\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add candidates'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    assert.equal(parsed.scanStatus ?? parsed.summary?.scanStatus ?? 'fallback', 'fallback');
+    const byFile = Object.fromEntries(parsed.fileCandidates.map((c) => [c.file, c]));
+
+    assert.equal(byFile['src/features/billing/staleInvoiceBanner.ts']?.confidence, 'HIGH', JSON.stringify(byFile['src/features/billing/staleInvoiceBanner.ts']));
+    for (const [file, why] of [
+      ['scripts/oneOffMigrateThing.mjs', /lives under scripts\//],
+      ['src/polyfills.ts', /default entry name/],
+      ['src/standaloneReport.mjs', /exports nothing/],
+      ['src/handlers/refundIssued.mjs', /handlers|capped at MEDIUM/i]
+    ]) {
+      const c = byFile[file];
+      assert.ok(c, `${file} should be reported: ${JSON.stringify(Object.keys(byFile))}`);
+      assert.notEqual(c.confidence, 'HIGH', `${file} must not be HIGH: ${JSON.stringify(c)}`);
+      assert.ok(c.hints.some((h) => why.test(h)), `${file} must explain the cap: ${JSON.stringify(c.hints)}`);
+    }
+  } finally {
+    safeRm(dir);
+  }
+});
+
+test('monorepo: nested package entries are live and exports re-exported through a public package index are LOW', () => {
+  const { dir } = makeTempRepo();
+  try {
+    mkdirSync(join(dir, 'packages/shared/src'), { recursive: true });
+    mkdirSync(join(dir, 'packages/internal/src'), { recursive: true });
+    writeFileSync(join(dir, 'packages/shared/package.json'), JSON.stringify({ name: '@mini/shared', main: 'dist/index.js', exports: { '.': './dist/index.js' } }));
+    writeFileSync(join(dir, 'packages/shared/src/index.ts'), "export * from './math';\nexport { formatLabel as label } from './text';\n");
+    writeFileSync(join(dir, 'packages/shared/src/math.ts'), 'export function clampToRange(v: number) {\n  return v;\n}\n');
+    writeFileSync(join(dir, 'packages/shared/src/text.ts'), 'export function formatLabel() {\n  return 1;\n}\nexport function neverReexported() {\n  return 2;\n}\n');
+    writeFileSync(join(dir, 'packages/internal/package.json'), JSON.stringify({ name: '@mini/internal', private: true, main: 'src/entry.ts' }));
+    writeFileSync(join(dir, 'packages/internal/src/entry.ts'), "export * from './calc';\n");
+    writeFileSync(join(dir, 'packages/internal/src/calc.ts'), 'export function privateUnusedCalc() {\n  return 3;\n}\n');
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'add workspace packages'], dir);
+
+    const scan = runProvedead(['scan', '--json', '--no-cache'], dir);
+    assert.equal(scan.status, 0, scan.stderr);
+    const parsed = JSON.parse(scan.stdout);
+    const files = parsed.fileCandidates.map((c) => c.file);
+    assert.ok(!files.includes('packages/shared/src/index.ts'), `nested "main" must keep the package index: ${JSON.stringify(files)}`);
+    assert.ok(!files.includes('packages/internal/src/entry.ts'), `private package "main" is still an entrypoint: ${JSON.stringify(files)}`);
+    const exp = Object.fromEntries(parsed.exportCandidates.map((e) => [e.name, e]));
+    assert.equal(exp.clampToRange?.confidence, 'LOW', JSON.stringify(exp.clampToRange));
+    assert.ok(exp.clampToRange.hints.some((h) => /Re-exported through package\.json public entrypoint packages\/shared\/src\/index\.ts/.test(h)));
+    assert.equal(exp.formatLabel, undefined, 'a named re-export mentions the symbol, so it is never a candidate');
+    assert.notEqual(exp.neverReexported?.confidence, 'LOW', `a symbol the index does not re-export stays reviewable: ${JSON.stringify(exp.neverReexported)}`);
+    assert.notEqual(exp.privateUnusedCalc?.confidence, 'LOW', 'private workspace packages are not external API');
   } finally {
     safeRm(dir);
   }

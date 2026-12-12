@@ -25,9 +25,16 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fileHighBlocker, findLoaderScopes, loaderBlocker, repoHighBlocker } from './lib/orphan-proof.mjs';
 import { escapeRegExp, identifierRegex, lineNumberAt } from './lib/text.mjs';
 import { lexJsSource, splitTopLevelObjectEntries, stripJsComments } from './lib/js-lexer.mjs';
-import { matchesPkgEntries, parsePackageEntryHints } from './lib/pkg-entries.mjs';
+import {
+  collectNestedPackages,
+  findConventionLoaders,
+  matchesNestedPackageEntry,
+  matchesPkgEntries,
+  parsePackageEntryHints
+} from './lib/pkg-entries.mjs';
 
 const VERSION = '0.6.1';
 const DEFAULT_TIMEOUT_SEC = 300;
@@ -1762,6 +1769,64 @@ function findStronglyConnectedComponents(nodes, adjMap) {
 }
 
 /**
+ * Follows `export * from './x'` and `export { a } from './x'` chains starting at public package
+ * entry files, so symbols re-exported through a barrel count as public API.
+ * Returns Map<rel, { all: boolean, names: Set<string>, via: string }>.
+ */
+function collectPublicReexports(scanRoot, srcRecords, entryFiles) {
+  const codeFileSet = new Set(srcRecords.map((r) => r.rel));
+  const strippedByRel = new Map(srcRecords.map((r) => [r.rel, r.stripped]));
+  const state = new Map();
+  const queue = [];
+  const mark = (rel, all, names, via) => {
+    let st = state.get(rel);
+    if (!st) {
+      st = { all: false, names: new Set(), via };
+      state.set(rel, st);
+    }
+    let changed = false;
+    if (all && !st.all) {
+      st.all = true;
+      changed = true;
+    }
+    for (const n of names) {
+      if (!st.all && !st.names.has(n)) {
+        st.names.add(n);
+        changed = true;
+      }
+    }
+    if (changed) queue.push(rel);
+  };
+  for (const rel of entryFiles) if (codeFileSet.has(rel)) mark(rel, true, [], rel);
+  const starRe = /export\s*\*\s*(as\s+[A-Za-z_$][\w$]*\s*)?from\s*['"]([^'"]+)['"]/g;
+  const namedRe = /export\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g;
+  let guard = 0;
+  while (queue.length > 0 && guard < 200000) {
+    guard += 1;
+    const rel = queue.shift();
+    const st = state.get(rel);
+    const text = strippedByRel.get(rel) ?? '';
+    for (const m of text.matchAll(starRe)) {
+      const target = resolveRelativeModule(scanRoot, rel, m[2], codeFileSet);
+      // `export * as ns` exposes every export; plain `export *` forwards whatever this file exposes.
+      if (target) mark(target, st.all || Boolean(m[1]), st.all ? [] : st.names, st.via);
+    }
+    for (const m of text.matchAll(namedRe)) {
+      const target = resolveRelativeModule(scanRoot, rel, m[2], codeFileSet);
+      if (!target) continue;
+      const names = [];
+      for (const part of m[1].split(',')) {
+        const [orig, alias] = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/);
+        if (!orig) continue;
+        if (st.all || st.names.has((alias ?? orig).trim())) names.push(orig.trim());
+      }
+      if (names.length > 0) mark(target, false, names, st.via);
+    }
+  }
+  return state;
+}
+
+/**
  * Built-in zero-dependency JS/TS static fallback scanner.
  * Activates automatically when neither local knip nor local eslint is installed,
  * scanning all git-tracked JS/TS files across the repository (no hardcoded `src/` required),
@@ -1789,8 +1854,37 @@ function scanJsBuiltIn(
   const dynamicLookup = trapIndex.hasDynamicLookup;
   const flaggedFiles = new Set();
 
-  const matchesPkgEntry = (rel) => matchesPkgEntries(rel, allPkgEntries);
-  const matchesPublicPkgEntry = (rel) => matchesPkgEntries(rel, publicPkgEntries);
+  // Monorepos: nested package.json files (workspaces, packages/*, apps/*) are entrypoints for
+  // their own directory; non-private ones also define public API for the export check.
+  const nestedPkgs = collectNestedPackages(textMap);
+  const matchesPkgEntry = (rel) => matchesPkgEntries(rel, allPkgEntries) || Boolean(matchesNestedPackageEntry(rel, nestedPkgs));
+  const publicNestedPkgs = nestedPkgs.filter((p) => !p.private);
+  const matchesPublicPkgEntry = (rel) =>
+    matchesPkgEntries(rel, publicPkgEntries) || Boolean(matchesNestedPackageEntry(rel, publicNestedPkgs, { publicOnly: true }));
+  const publicEntryFiles = srcRecords.map((r) => r.rel).filter((rel) => matchesPublicPkgEntry(rel));
+  const publicReexports = collectPublicReexports(scanRoot, srcRecords, publicEntryFiles);
+  const publicViaReexport = (rel, sym) => {
+    const st = publicReexports.get(rel);
+    if (!st || st.via === rel) return null;
+    return st.all || st.names.has(sym) ? st.via : null;
+  };
+
+  // Fallback HIGH needs proof beyond "no importers, no textual mention" (see lib/orphan-proof.mjs).
+  // A convention-loading framework in the root manifest blocks the whole repo; one declared by a
+  // nested package (e.g. Docusaurus in dev-docs/package.json) blocks only that package's directory.
+  const repoBlocker = repoHighBlocker({ conventionLoaders: findConventionLoaders([pkgObj]) });
+  const packageBlockers = nestedPkgs
+    .map((pkg) => ({ dir: pkg.dir, reason: repoHighBlocker({ conventionLoaders: findConventionLoaders([pkg.manifest]) }) }))
+    .filter((b) => b.reason);
+  const loaderScopes = findLoaderScopes(nonTestCode, (rel) => jsImportGraph.importsMap.get(rel) ?? []);
+  const recordByRel = new Map(srcRecords.map((r) => [r.rel, r]));
+  const highBlockerFor = (rel) => {
+    if (repoBlocker) return repoBlocker;
+    const pkgBlocker = packageBlockers.find((b) => rel.startsWith(`${b.dir}/`));
+    if (pkgBlocker) return `${pkgBlocker.reason} (${pkgBlocker.dir}/package.json)`;
+    const rec = recordByRel.get(rel);
+    return fileHighBlocker(rel, rec?.codeOnly ?? rec?.stripped ?? '', rec?.content ?? '') ?? loaderBlocker(rel, loaderScopes);
+  };
 
   // 1a. Orphan file check across resolved import graph AND ALL tracked text files
   //     (using comment-stripped JS/TS code so commented-out imports never hide dead files)
@@ -1834,11 +1928,14 @@ function scanJsBuiltIn(
       }
       flaggedFiles.add(rel);
       const hasDirectTrap = hints.some((h) => !GLOBAL_DYNAMIC_HINT_RE.test(h));
-      fileCandidates.push({
-        file: rel,
-        classification: hasDirectTrap ? 'likely-trap' : hints.length > 0 ? 'needs-review' : 'candidate-dead',
-        hints
-      });
+      const classification = hasDirectTrap ? 'likely-trap' : hints.length > 0 ? 'needs-review' : 'candidate-dead';
+      const candidate = { file: rel, classification, hints };
+      if (classification === 'candidate-dead') {
+        const blocker = highBlockerFor(rel);
+        if (blocker) candidate.highBlocker = blocker;
+        else candidate.provenOrphan = true;
+      }
+      fileCandidates.push(candidate);
     }
   }
 
@@ -1910,15 +2007,15 @@ function scanJsBuiltIn(
 
     if (!hasExternalCaller) {
       const sorted = [...comp].sort();
+      // One blocked member blocks the whole cycle: the members are only dead together.
+      const cycleBlocker = sorted.map((rel) => highBlockerFor(rel)).find(Boolean) ?? null;
       for (const rel of sorted) {
         flaggedFiles.add(rel);
         const peers = sorted.filter((p) => p !== rel).join(', ');
         const hints = [`Isolated mutual cycle with ${peers} (0 external references)`, ...globalHints];
-        fileCandidates.push({
-          file: rel,
-          classification: globalHints.size > 0 ? 'needs-review' : 'candidate-dead',
-          hints
-        });
+        const candidate = { file: rel, classification: globalHints.size > 0 ? 'needs-review' : 'candidate-dead', hints };
+        if (cycleBlocker) candidate.highBlocker = cycleBlocker;
+        fileCandidates.push(candidate);
       }
     }
   }
@@ -1980,8 +2077,11 @@ function scanJsBuiltIn(
         const minSelf = cjsExportedNames.has(sym) ? 2 : 1;
         if (selfMatches <= minSelf) {
           const expHints = [];
+          const reexportedVia = publicViaReexport(rec.rel, sym);
           if (matchesPublicPkgEntry(rec.rel)) {
             expHints.push('Exported from package.json public entrypoint (verify external consumers)');
+          } else if (reexportedVia) {
+            expHints.push(`Re-exported through package.json public entrypoint ${reexportedVia} (verify external consumers)`);
           }
           if (dynamicLookup) {
             expHints.push('Repo contains computed bracket property lookups');
@@ -3000,7 +3100,9 @@ async function cmdScan(flags) {
   for (const c of fileCandidates) {
     const normFile = normalizeRelPath(c.file);
     const hints = Array.isArray(c.hints) ? [...c.hints] : [];
+    // Fallback HIGH: an isolated dead cycle or a proven orphan, with no blocker from lib/orphan-proof.mjs.
     const isIsolatedCycle = hints.some((h) => /Isolated mutual cycle/i.test(h));
+    const isProvenDead = (isIsolatedCycle || c.provenOrphan === true) && !c.highBlocker;
     const hasGlobalDynamic = hints.some((h) => GLOBAL_DYNAMIC_HINT_RE.test(h));
     const directTrapHints = hints.filter(
       (h) => !/Isolated mutual cycle/i.test(h) && !GLOBAL_DYNAMIC_HINT_RE.test(h)
@@ -3016,9 +3118,14 @@ async function cmdScan(flags) {
       hasGlobalDynamic,
       hasDynamicLookup: false,
       isRuntimeDispatchPath,
-      isIsolatedCycle,
+      isIsolatedCycle: isProvenDead,
       isUnscanned
     });
+    if (isFallback && c.highBlocker && confidence === 'MEDIUM') {
+      hints.push(`Not proven dead in fallback mode (capped at MEDIUM): ${c.highBlocker}`);
+    }
+    delete c.highBlocker;
+    delete c.provenOrphan;
     c.hints = hints;
     c.confidence = confidence;
     c.action = action;

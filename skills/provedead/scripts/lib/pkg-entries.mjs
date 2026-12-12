@@ -155,3 +155,91 @@ export function matchesPkgEntries(rel, entries) {
   }
   return false;
 }
+
+/**
+ * Every nested package.json in the scanned tree (monorepo workspaces, `packages/*`, `apps/*`,
+ * examples with their own manifest). `files` maps repo-relative paths to file text; the root
+ * package.json (key `package.json`) is skipped because the caller already handles it.
+ * Returns `{ dir, name, private, manifest, entries, publicEntries }` per package, deepest first.
+ */
+export function collectNestedPackages(files) {
+  const pkgs = [];
+  for (const [rel, text] of files) {
+    if (rel === 'package.json' || !rel.endsWith('/package.json')) continue;
+    let obj;
+    try {
+      obj = JSON.parse(String(text).replace(/^\uFEFF/, ''));
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    pkgs.push({
+      dir: rel.slice(0, -'/package.json'.length),
+      name: typeof obj.name === 'string' ? obj.name : null,
+      private: obj.private === true,
+      manifest: obj,
+      entries: parsePackageEntryHints(obj, true),
+      publicEntries: parsePackageEntryHints(obj, false)
+    });
+  }
+  return pkgs.sort((a, b) => b.dir.length - a.dir.length);
+}
+
+/**
+ * True when `rel` is an entrypoint of any nested package that contains it, matched relative to
+ * that package's directory (so `packages/a/src/index.ts` matches `"main": "dist/index.js"` in
+ * `packages/a/package.json`, but not the same path in `packages/b`).
+ */
+export function matchesNestedPackageEntry(rel, pkgs, { publicOnly = false } = {}) {
+  for (const pkg of pkgs) {
+    if (!rel.startsWith(`${pkg.dir}/`)) continue;
+    const inner = rel.slice(pkg.dir.length + 1);
+    if (matchesPkgEntries(inner, publicOnly ? pkg.publicEntries : pkg.entries)) return pkg;
+  }
+  return null;
+}
+
+// Dependencies whose presence means files are loaded by directory/file-name convention or
+// auto-imported without an import statement anywhere in the repo.
+export const CONVENTION_LOADER_DEPS = [
+  'nuxt',
+  'nuxt3',
+  '@nuxt/kit',
+  'unplugin-vue-components',
+  'unplugin-auto-import',
+  'astro',
+  '@sveltejs/kit',
+  '@remix-run/dev',
+  '@react-router/dev',
+  'gatsby',
+  '@docusaurus/core',
+  'vitepress',
+  'vuepress',
+  'expo-router',
+  '@tanstack/router-plugin',
+  '@tanstack/react-start',
+  '@redwoodjs/core',
+  '@fastify/autoload',
+  'fastify-autoload',
+  'egg',
+  '@adonisjs/core',
+  'sails',
+  '@loopback/core',
+  'require-all',
+  'require-directory',
+  'bulk-require'
+];
+
+/** Names of convention-loading dependencies declared by any of the given package.json objects. */
+export function findConventionLoaders(pkgObjs) {
+  const found = new Set();
+  for (const obj of pkgObjs) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      const deps = obj[field];
+      if (!deps || typeof deps !== 'object') continue;
+      for (const dep of CONVENTION_LOADER_DEPS) if (Object.hasOwn(deps, dep)) found.add(dep);
+    }
+  }
+  return Array.from(found).sort();
+}
