@@ -8,11 +8,12 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --test tests/provedead.test.mjs",
+    "test": "node --test tests/unit/js-lexer.test.mjs tests/unit/pkg-entries.test.mjs tests/provedead.test.mjs",
     "board:sample": "node skills/provedead/scripts/provedead.mjs board --input benchmarks/results/provedead-live.jsonl --out benchmarks/.runs/sample-board.html",
     "bench:arm1": "node benchmarks/run-arm1.mjs",
     "bench:accuracy": "node benchmarks/accuracy/run.mjs",
-    "release:check": "node scripts/release-check.mjs"
+    "release:check": "node scripts/release-check.mjs",
+    "test:unit": "node --test tests/unit/js-lexer.test.mjs tests/unit/pkg-entries.test.mjs"
   },
   "license": "MIT"
 }
