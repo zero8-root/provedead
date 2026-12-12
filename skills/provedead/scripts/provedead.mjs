@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * provedead v0.6.0 — Deterministic git & verification harness for safe dead-code cuts.
+ * provedead v0.6.1 — Deterministic git & verification harness for safe dead-code cuts.
  * Zero external dependencies (Node.js >= 20 ESM).
  */
 
@@ -29,7 +29,7 @@ import { escapeRegExp, identifierRegex, lineNumberAt } from './lib/text.mjs';
 import { lexJsSource, splitTopLevelObjectEntries, stripJsComments } from './lib/js-lexer.mjs';
 import { matchesPkgEntries, parsePackageEntryHints } from './lib/pkg-entries.mjs';
 
-const VERSION = '0.6.0';
+const VERSION = '0.6.1';
 const DEFAULT_TIMEOUT_SEC = 300;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

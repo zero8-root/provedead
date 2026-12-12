@@ -9,6 +9,11 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 ## [Unreleased]
 
 ### Detection behavior changes
+- None.
+
+## [0.6.1] - 2026-12-12
+
+### Detection behavior changes
 - None. `exports` wildcard matching now uses a linear-time matcher instead of a generated regex; a randomized equivalence test checks it returns the same answers as before.
 
 ### Fixed
@@ -156,7 +161,8 @@ Entries before 0.6.0 were reconstructed from the git history when this changelog
 ### Detection behavior changes
 - Initial release.
 
-[Unreleased]: https://github.com/zero8-root/provedead/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/zero8-root/provedead/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/zero8-root/provedead/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/zero8-root/provedead/compare/v0.5.8...v0.6.0
 [0.5.8]: https://github.com/zero8-root/provedead/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/zero8-root/provedead/compare/v0.5.6...v0.5.7
