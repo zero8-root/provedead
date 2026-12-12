@@ -3,12 +3,12 @@
   "node": "v24.21.0",
   "platform": "win32-x64",
   "safetyPass": true,
-  "recallPass": true,
+  "recallPass": false,
   "totals": {
     "falseHigh": 0,
-    "deadLabels": 65,
-    "deadDetected": 63,
-    "liveLabels": 122,
+    "deadLabels": 52,
+    "deadDetected": 50,
+    "liveLabels": 135,
     "liveHigh": 0
   },
   "results": [
@@ -19,14 +19,14 @@
       "scanStatus": "fallback",
       "findings": 11,
       "byConfidence": {
-        "HIGH": 2,
-        "MEDIUM": 5,
+        "HIGH": 3,
+        "MEDIUM": 4,
         "LOW": 4,
         "UNKNOWN": 0
       },
       "deadLabels": 7,
       "deadDetected": 5,
-      "deadDetectedHigh": 2,
+      "deadDetectedHigh": 3,
       "liveLabels": 16,
       "liveHigh": 0,
       "liveFlaggedBelowHigh": 4,
@@ -66,14 +66,14 @@
       "scanStatus": "fallback",
       "findings": 63,
       "byConfidence": {
-        "HIGH": 2,
-        "MEDIUM": 58,
+        "HIGH": 20,
+        "MEDIUM": 40,
         "LOW": 3,
         "UNKNOWN": 0
       },
       "deadLabels": 23,
       "deadDetected": 23,
-      "deadDetectedHigh": 2,
+      "deadDetectedHigh": 20,
       "liveLabels": 10,
       "liveHigh": 0,
       "liveFlaggedBelowHigh": 5,
@@ -113,14 +113,14 @@
       "scanStatus": "fallback",
       "findings": 7,
       "byConfidence": {
-        "HIGH": 2,
-        "MEDIUM": 5,
+        "HIGH": 3,
+        "MEDIUM": 4,
         "LOW": 0,
         "UNKNOWN": 0
       },
       "deadLabels": 3,
       "deadDetected": 3,
-      "deadDetectedHigh": 2,
+      "deadDetectedHigh": 3,
       "liveLabels": 6,
       "liveHigh": 0,
       "liveFlaggedBelowHigh": 2,
@@ -135,14 +135,14 @@
       "scanStatus": "fallback",
       "findings": 15,
       "byConfidence": {
-        "HIGH": 2,
-        "MEDIUM": 11,
+        "HIGH": 3,
+        "MEDIUM": 10,
         "LOW": 2,
         "UNKNOWN": 0
       },
       "deadLabels": 3,
       "deadDetected": 3,
-      "deadDetectedHigh": 2,
+      "deadDetectedHigh": 3,
       "liveLabels": 14,
       "liveHigh": 0,
       "liveFlaggedBelowHigh": 10,
@@ -155,22 +155,23 @@
       "mode": "fallback",
       "commit": "0d9da45cd4662f75a024acaf31d35f4384b1df40",
       "scanStatus": "fallback",
-      "findings": 67,
+      "findings": 65,
       "byConfidence": {
-        "HIGH": 2,
-        "MEDIUM": 63,
-        "LOW": 2,
+        "HIGH": 3,
+        "MEDIUM": 8,
+        "LOW": 54,
         "UNKNOWN": 0
       },
-      "deadLabels": 17,
-      "deadDetected": 17,
-      "deadDetectedHigh": 2,
-      "liveLabels": 52,
+      "deadLabels": 4,
+      "deadDetected": 4,
+      "deadDetectedHigh": 3,
+      "liveLabels": 65,
       "liveHigh": 0,
-      "liveFlaggedBelowHigh": 48,
+      "liveFlaggedBelowHigh": 59,
       "falseHigh": [],
       "missed": [],
-      "missedExpectHigh": []
+      "missedExpectHigh": [],
+      "recallRegression": "dead found 4 < baseline 17 (missed: none)"
     }
   ]
 }

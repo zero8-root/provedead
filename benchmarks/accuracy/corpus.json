@@ -304,62 +304,12 @@
       "kind": "git",
       "repo": "https://github.com/excalidraw/excalidraw.git",
       "commit": "0d9da45cd4662f75a024acaf31d35f4384b1df40",
-      "about": "React monorepo (@excalidraw/* packages). Audited 2026-12-12: every scan finding at the pinned commit is labeled (whole-repo `git grep -w`, package exports, barrel re-exports, side-effect registration).",
+      "about": "React monorepo (@excalidraw/* packages). Audited 2026-12-12: every scan finding at the pinned commit is labeled (whole-repo `git grep -w`, package exports, barrel re-exports, side-effect registration). Unused code in packages/excalidraw is labeled live because the package exports \"./*\".",
       "modes": [
         "fallback"
       ],
       "inject": true,
       "dead": [
-        {
-          "file": "packages/excalidraw/components/ButtonIconCycle.tsx"
-        },
-        {
-          "file": "packages/excalidraw/components/Paragraph.tsx"
-        },
-        {
-          "file": "packages/excalidraw/components/ButtonIconCycle.tsx",
-          "name": "ButtonIconCycle"
-        },
-        {
-          "file": "packages/excalidraw/components/Paragraph.tsx",
-          "name": "Paragraph"
-        },
-        {
-          "file": "packages/excalidraw/components/FontPicker/FontPicker.tsx",
-          "name": "isDefaultFont"
-        },
-        {
-          "file": "packages/excalidraw/components/icons.tsx",
-          "name": "StrokeStyleSolidIcon"
-        },
-        {
-          "file": "packages/excalidraw/components/icons.tsx",
-          "name": "MagicIconThin"
-        },
-        {
-          "file": "packages/excalidraw/components/icons.tsx",
-          "name": "OpenAIIcon"
-        },
-        {
-          "file": "packages/excalidraw/components/icons.tsx",
-          "name": "resizeIcon"
-        },
-        {
-          "file": "packages/excalidraw/components/icons.tsx",
-          "name": "chevronLeftIcon"
-        },
-        {
-          "file": "packages/excalidraw/data/blob.ts",
-          "name": "dataURLToFile"
-        },
-        {
-          "file": "packages/excalidraw/data/encode.ts",
-          "name": "base64ToArrayBuffer"
-        },
-        {
-          "file": "packages/excalidraw/clipboard.ts",
-          "name": "probablySupportsClipboardReadText"
-        },
         {
           "file": "packages/laser-pointer/src/math.ts",
           "name": "getCircleAndPerpendicularLineIntersectionsAtPoint"
@@ -590,6 +540,69 @@
           "file": "packages/math/src/segment.ts",
           "name": "lineSegmentRotate",
           "why": "re-exported via `export *` from the public @excalidraw/<pkg> index"
+        },
+        {
+          "file": "packages/excalidraw/components/ButtonIconCycle.tsx",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/Paragraph.tsx",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/ButtonIconCycle.tsx",
+          "name": "ButtonIconCycle",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/Paragraph.tsx",
+          "name": "Paragraph",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/FontPicker/FontPicker.tsx",
+          "name": "isDefaultFont",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "StrokeStyleSolidIcon",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "MagicIconThin",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "OpenAIIcon",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "resizeIcon",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/components/icons.tsx",
+          "name": "chevronLeftIcon",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/data/blob.ts",
+          "name": "dataURLToFile",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/data/encode.ts",
+          "name": "base64ToArrayBuffer",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
+        },
+        {
+          "file": "packages/excalidraw/clipboard.ts",
+          "name": "probablySupportsClipboardReadText",
+          "why": "unused inside the repo, but public: @excalidraw/excalidraw exports \"./*\" (every file is a typed subpath)"
         }
       ]
     }
