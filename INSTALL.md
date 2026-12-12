@@ -62,8 +62,8 @@ gemini extensions install https://github.com/zero8-root/provedead
 
 | Platform | Update | Uninstall |
 | :--- | :--- | :--- |
-| **Claude Code** | `/plugin marketplace update provedead` → `claude plugin update provedead@provedead` *(then `/reload-plugins`)* | `/plugin remove provedead` |
-| **OpenAI Codex** | `codex plugin marketplace upgrade provedead` | `codex plugin remove provedead` |
+| **Claude Code** | `/plugin marketplace update provedead` → `claude plugin update provedead@provedead` *(then `/reload-plugins`)* | `/plugin uninstall provedead@provedead` *(or `claude plugin uninstall provedead`)* |
+| **OpenAI Codex** | `codex plugin marketplace upgrade provedead` | `codex plugin remove provedead` *(or disable/remove via `/plugin`)* |
 | **GitHub Copilot CLI** | `copilot plugin update provedead` *(or `/plugin update provedead`)* | `copilot plugin uninstall provedead` *(or `/plugin uninstall provedead`)* |
 | **Antigravity CLI** | Re-run `agy plugin install https://github.com/zero8-root/provedead` | `agy plugin uninstall provedead` |
 | **Gemini CLI** | `gemini extensions update provedead` | `gemini extensions uninstall provedead` |
@@ -115,7 +115,10 @@ Copy `skills/provedead/`, `skills/provedead-scan/`, `skills/provedead-diff/`, an
 .agents/skills/
 ├── provedead/
 │   ├── SKILL.md
-│   ├── scripts/provedead.mjs
+│   ├── scripts/
+│   │   ├── provedead.mjs
+│   │   ├── board.mjs
+│   │   └── ci-report.mjs
 │   └── references/
 │       ├── never-touch.md
 │       ├── lang-js-ts.md

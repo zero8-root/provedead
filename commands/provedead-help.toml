@@ -1,2 +1,2 @@
 description = "Quick-reference card for provedead modes, confidence levels, rollback, and updates"
-prompt = "Display the provedead quick-reference card from ${extensionPath}/skills/provedead-help/SKILL.md. One-shot read-only: do not scan files, edit code, or touch git."
+prompt = "Display the provedead quick-reference card from the bundled `provedead-help` skill (`skills/provedead-help/SKILL.md`). One-shot read-only: do not scan files, edit code, or touch git."

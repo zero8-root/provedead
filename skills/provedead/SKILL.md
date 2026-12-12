@@ -93,7 +93,7 @@ For **each** single logical target (one dead file, one dead cycle pair, or one f
    ```
 3. Handle the exit code strictly:
    - **`0` (committed):** Cut passed verification, staged only the explicit pre-verify cut files (rejecting verify-generated junk), and committed atomically. Move to the next target.
-   - **`2` (blocked):** A protected path was touched and reverted. Do not retry by altering tests/configs; move on.
+   - **`2` (blocked):** Blocked by a safety gate (protected path touched, disallowed confidence/mode, or invalid CLI flag) and reverted when applicable. Do not retry by altering tests/configs or spoofing confidence; move on.
    - **`3` (reverted):** Verification failed, timed out, or dirtied the tree with new files; tracked files reverted via `git reset --hard` and untracked files were backed up with integrity verification to `.git/provedead-backups/<timestamp>/` (never deleted if backup fails). Do not hack unrelated code to force a deletion; move on.
 4. For analyzer false positives you intentionally preserved, log them for the receipt:
    ```bash
